@@ -1,6 +1,6 @@
 {
   "name": "dsh-cli-lingjia",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "DeepSeek Harness 的轻量 CLI（写代码向），深度集成破甲 /purge；只读继承本机 dsh 记忆（会话/规则/破甲数据），不改动原有数据。",
   "type": "module",
   "bin": {

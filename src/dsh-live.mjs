@@ -982,11 +982,33 @@ async function main() {
     return rows;
   }
 
+  /** 打分：前缀最高，其次子串，最后子序列（"/stg" 能匹配到 /settings）。 */
+  function matchScore(name, query) {
+    if (!query.startsWith("/")) return -1;
+    const q = query.slice(1).toLowerCase();
+    if (q === "") return 100;
+    const n = name.toLowerCase();
+    if (n.startsWith(query.toLowerCase())) return 90;
+    if (n.slice(1).startsWith(q)) return 80;
+    if (n.includes(q)) return 60;
+    // 子序列：/stg → /settings
+    let i = 0;
+    for (const ch of n) {
+      if (ch === q[i]) i += 1;
+      if (i === q.length) return 40;
+    }
+    return -1;
+  }
+
   function syncMenu() {
-    if (busy) { menuState.items = []; editor.setMenu([]); return; }
     const line = editor.line || "";
     const open = line.startsWith("/") && !line.includes(" ");
-    menuState.items = open ? COMMANDS.filter(([name]) => name.startsWith(line)) : [];
+    if (!open) { menuState.items = []; editor.setMenu([]); return; }
+    menuState.items = COMMANDS
+      .map((entry) => ({ entry, score: matchScore(entry[0], line) }))
+      .filter((x) => x.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.entry);
     if (menuState.index >= menuState.items.length) menuState.index = 0;
     editor.setMenu(menuRows());
   }
@@ -1028,12 +1050,30 @@ async function main() {
       if (menuState.items.length > 0) {
         if (name === "up") { pickMenuItem(-1); return true; }
         if (name === "down") { pickMenuItem(1); return true; }
+        if (name === "escape") { clearMenu(); return true; }
         if (name === "tab") {
           const picked = (menuState.items[menuState.index] || menuState.items[0])[0];
           menuState.index = 0;
           editor.setLine(picked + " ");
           syncMenu();
           return true;
+        }
+        if (name === "return" || name === "enter") {
+          const seq = key?.sequence || ch || "";
+          if (seq !== "\n") {
+            const picked = (menuState.items[menuState.index] || menuState.items[0])[0];
+            // 带参数的命令补一个空格让用户继续写；不带参数的直接执行
+            if (/\[/.test(picked)) {
+              menuState.index = 0;
+              editor.setLine(picked.replace(/\s*\[.*\]$/, "") + " ");
+              syncMenu();
+            } else {
+              clearMenu();
+              editor.clearInput();
+              handleSubmit(picked);
+            }
+            return true;
+          }
         }
       }
       if (name === "escape" && busy) { stopTurn(); return true; }
