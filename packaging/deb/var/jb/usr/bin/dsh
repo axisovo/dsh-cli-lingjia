@@ -77,9 +77,67 @@ state_set() {
 
 # ── 诊断 ──────────────────────────────────────────────────
 problems=0
+CHECKLIST="$SHARE_N/shared/doctor.checks.json"
+CHECKLIST_SHELL="$SHARE/shared/doctor.checks.json"
+SHARE_SHELL="${SHARE_SHELL:-$SHARE}"
+
+# 清单里路径/命令里的变量在这里展开
+expand() {
+  printf '%s' "$1" | sed -e "s|\$SHARE|$SHARE_N|g" -e "s|\$SHARE_SHELL|$SHARE_SHELL|g" \
+    -e "s|\$DSH_HOME|$HOME_N|g" -e "s|\$DSH_ROOT|$DSH_ROOT|g" -e "s|\$CONF|$CONF|g" -e "s|\$NODE|$NODE|g"
+}
+
+# 逐条执行 shared/doctor.checks.json（与移动端壳共用的同一份清单）
+diagnose_from_list() {
+  problems=0
+  echo "诊断（清单：shared/doctor.checks.json）"
+  TMPLIST="${TMPDIR:-/tmp}/dsh-checks.$$"
+  if ! "$NODE" "$SHARE_N/shared/list-checks.mjs" "$CHECKLIST" > "$TMPLIST" 2>/dev/null; then
+    rm -f "$TMPLIST"
+    bad "读不到检查清单 $CHECKLIST"
+    return 0
+  fi
+
+  while IFS="$(printf '\t')" read -r id type label target soft; do
+    [ -n "$id" ] || continue
+    case "$type" in
+      http)
+        if "$NODE" -e 'const n=require("node:net");const u=new URL(process.argv[1]);const s=n.connect(Number(u.port||80),u.hostname);s.on("connect",()=>{s.destroy();process.exit(0)});s.on("error",()=>process.exit(1));setTimeout(()=>process.exit(1),800);' "$(expand "$target")" 2>/dev/null; then
+          ok "$label"
+        else
+          if [ "$soft" = "soft" ]; then warn "$label 不可用（可选）"; else bad "$label 不可用"; fi
+        fi ;;
+      file)
+        expanded="$(expand "$target")"
+        if [ -e "$expanded" ]; then ok "$label"; elif [ "$soft" = "soft" ]; then warn "$label 缺失（可选）"; else bad "$label 缺失：$expanded"; fi ;;
+      exec)
+        cmdline="$(expand "$target")"
+        case "$cmdline" in node*) cmdline="$NODE${cmdline#node}" ;; esac
+        if out=$(eval "$cmdline" 2>/dev/null | head -1); then ok "$label ${out:-}"; else bad "$label 不可执行"; fi ;;
+      shell)
+        if eval "$(expand "$target")" >/dev/null 2>&1; then ok "$label"; elif [ "$soft" = "soft" ]; then warn "$label 有问题（可自动修复）"; else bad "$label 有问题"; fi ;;
+      nodecheck)
+        broken=""
+        for f in $(expand "$target"); do
+          [ -f "$f" ] || continue
+          "$NODE" --check "$f" >/dev/null 2>&1 || broken="$broken $(basename "$f")"
+        done
+        if [ -z "$broken" ]; then ok "$label（全部通过）"; else bad "$label：$broken"; fi ;;
+      dpkg)
+        v=$(dpkg -s "$target" 2>/dev/null | awk '/^Version:/{print $2}')
+        if [ -n "$v" ]; then ok "$label $v"; else warn "$label 未安装"; fi ;;
+      *)
+        ;;
+    esac
+  done < "$TMPLIST"
+  rm -f "$TMPLIST"
+  return 0
+}
+
 diagnose() {
   problems=0
-  echo "诊断"
+  if [ -f "$CHECKLIST" ]; then diagnose_from_list; return 0; fi
+  echo "诊断（内置检查，缺 shared/doctor.checks.json）"
   [ -n "${NODE:-}" ] && [ -x "$NODE" ] && ok "node $("$NODE" --version 2>/dev/null)" || { bad "node 不可用（在 $CONF 里配 DSH_NODE）"; problems=$((problems+1)); }
 
   [ -f "$SHARE_N/bin/ds.mjs" ] && ok "入口 $SHARE_N/bin/ds.mjs" || { bad "入口缺失 $SHARE_N/bin/ds.mjs"; problems=$((problems+1)); }

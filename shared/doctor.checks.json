@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "note": "CLI 的 dsh --doctor 与移动端壳的安全模式共用这一份检查清单；两边只负责执行，不各自维护判定条件。",
+  "checks": [
+    { "id": "port",   "label": "服务端口",       "type": "http",  "url": "http://127.0.0.1:3081/?probe=1", "hint": "daemon 没起来：launchctl kickstart 或 dsh web" },
+    { "id": "purge",  "label": "破甲端点",       "type": "http",  "url": "http://127.0.0.1:3081/dsh-purge/status", "soft": true, "hint": "没装 dsh-purge 时重启按钮失效" },
+    { "id": "node",   "label": "node 运行时",    "type": "exec",  "cmd": "node --version", "hint": "在 /var/jb/etc/dsh-cli-lingjia.conf 配 DSH_NODE" },
+    { "id": "entry",  "label": "CLI 入口",       "type": "file",  "path": "$SHARE/bin/ds.mjs", "hint": "安装不完整，重装 deb" },
+    { "id": "src",    "label": "源码语法",       "type": "nodecheck", "glob": "$SHARE/src/*.mjs", "hint": "坏文件用 dsh --repair 从 .pristine 恢复" },
+    { "id": "ws",     "label": "内置 ws",        "type": "file",  "path": "$SHARE/src/vendor/ws/index.js", "soft": true, "hint": "可用 DSH_WS_MODULE 指定外部副本" },
+    { "id": "conf",   "label": "配置语法",       "type": "shell", "cmd": "sh -n \"$CONF\"", "soft": true, "hint": "dsh --repair 会用模板恢复" },
+    { "id": "token",  "label": "启动令牌",       "type": "file",  "path": "$DSH_HOME/.launch-token", "hint": "DSH_HOME 指错，或服务端还没生成令牌" },
+    { "id": "runtime","label": "dsh 运行时",     "type": "file",  "path": "$DSH_ROOT/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js", "soft": true, "hint": "DSH_ROOT 是否指向正确的 dsh 安装" },
+    { "id": "version","label": "已装版本",       "type": "dpkg",  "package": "com.axisovo.dsh-cli-lingjia" }
+  ]
+}

@@ -50,7 +50,7 @@ sed -i '' -e "s/__VERSION__/${VERSION}/" "$STAGE/DEBIAN/control" 2>/dev/null \
 # 2) 项目文件进 share 目录（cli 源码 + web 适配层 + 文档）
 SHARE="$STAGE/var/jb/usr/share/$PKG"
 mkdir -p "$SHARE"
-for item in src bin web docs scripts package.json README.md INSTALL.txt LICENSE .gitignore; do
+for item in src bin web docs scripts shared package.json README.md INSTALL.txt LICENSE .gitignore; do
   [ -e "$ROOT/$item" ] && cp -a "$ROOT/$item" "$SHARE/"
 done
 mkdir -p "$SHARE/packaging"
