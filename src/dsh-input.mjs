@@ -136,6 +136,15 @@ export function layoutBlock({ cols, prompt, line, cursor, menu = [], partial = [
   let localCol = 0;
   for (const token of tokenize(prompt + line)) {
     if (token.esc) { rowText += token.esc; continue; }
+    // 硬换行：Ctrl+J 插进来的 '\n'，在这里断行（宽度归零、下一行不带 prompt）
+    if (token.ch === "\n") {
+      inputRows.push(rowText);
+      rowText = "";
+      used = 0;
+      if (seen === cursorIndex) { localRow = inputRows.length; localCol = 0; }
+      seen += 1;
+      continue;
+    }
     const w = charWidth(token.ch);
     if (used + w > width) { inputRows.push(rowText); rowText = ""; used = 0; }
     if (seen === cursorIndex) { localRow = inputRows.length; localCol = used; }
@@ -362,7 +371,13 @@ export class LineEditor {
     if (key.ctrl && name === "d") {
       if (this.line.length === 0) { this.onExit?.(); return; }
     }
+    if (key.ctrl && name === "j") { this.#insert("\n"); return; }
     if (name === "return" || name === "enter") {
+      // Enter 发 \r（0x0d），Ctrl+J 发 \n（0x0a）——readline 都报 "return"，
+      // 只能看原始序列区分：0x0a 当换行，0x0d 当提交。
+      const seq = key.sequence || ch || "";
+      if (seq === "\n" || seq === "\u000a") { this.#insert("\n"); return; }
+      if (key.shift) { this.#insert("\n"); return; }
       const text = this.line;
       if (key.meta) { // Alt+Enter：插入模式，不打断当前回合
         this.onAltEnter?.(text);

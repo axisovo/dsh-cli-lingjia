@@ -117,7 +117,7 @@ DSH_HOME=~/.dsh ds
 | 待办清单 | ✅ | ✅ `▣ 待办 2/5` | 读 `todo/write` 事件 |
 | 模型/密钥配置 | 配置文件 | ✅ `/settings` 9 家预设 | 写服务端 `llm-pi-aj` 命名空间 |
 | 安全模式/自动修复 | ❌ | ✅ `dsh --safe` | 坏文件自动回滚 |
-| 多行输入（Shift+Enter） | ✅ | ⏳ 待做 | 行编辑器需支持缓冲 |
+| 多行输入 | ✅ | ✅ `Ctrl+J` / `Shift+Enter` | 粘贴多行代码原样保留换行 |
 | Ctrl+R 历史搜索 | ✅ | ⏳ 待做 | |
 | 图片/附件粘贴 | ✅ | ⏳ 待做 | 需接 `attachment` 上传 |
 | `/compact` 压缩上下文 | ✅ | ⏳ 待做 | 上游有 compaction 事件 |
@@ -195,6 +195,8 @@ export DSH_WS_MODULE=/path/to/dsh-home/profiles/dsh-tui/node_modules/ws
 | `Enter` | 空闲发送；忙碌时**排队** |
 | `Alt+Enter` | **插入**当前回合 |
 | `Esc` | 中断 |
+| `Ctrl+J` | 换行（多行输入） |
+| `Shift+Enter` | 换行（部分终端支持） |
 | `↑` `↓` | 历史 |
 | `Ctrl+A/E/U/K/W` | 行编辑 |
 

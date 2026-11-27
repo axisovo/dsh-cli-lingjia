@@ -1043,6 +1043,18 @@ async function main() {
   });
 
   editor.onPaste = (text) => {
+    const raw = String(text);
+    // 多行粘贴（代码片段 / 报错日志）原样保留换行，别当成一串路径拼成一行
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const looksLikePaths = lines.length > 0
+      && lines.every((l) => l.startsWith("/") || l.startsWith("~/") || l.startsWith("file://"));
+    if (!looksLikePaths && /\r?\n/.test(raw.trim())) {
+      editor.insertText(raw.replace(/\r\n/g, "\n"));
+      pasteHint = `⇥ 已粘贴 ${lines.length} 行`;
+      syncStatus();
+      setTimeout(() => { pasteHint = ""; syncStatus(); }, 4000);
+      return;
+    }
     const items = normalizeDropped(text);
     if (items.length === 0) return;
     const files = items.filter((value) => value.includes("/") || /\.[a-z0-9]{1,5}$/i.test(value));
