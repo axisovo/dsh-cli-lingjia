@@ -14,6 +14,7 @@ import { LineEditor, textWidth, stripAnsi } from "./dsh-input.mjs";
 import { PurgeClient, summarizeStatus } from "./dsh-purge.mjs";
 import { listSessions, allSessions, inventory, peek, readOnlySize, formatBytes, formatAge } from "./dsh-memory.mjs";
 import { PRESETS, preset, maskKey, pick, describe as settingsDescribe, setKey, setProvider, removeProvider, setDefaultModel } from "./dsh-settings.mjs";
+import { readCursor, writeCursor, eventSeq, fetchOlder } from "./dsh-replay.mjs";
 import { alignLines, withLineNumbers, trimContext, diffStats } from "./dsh-diff.mjs";
 
 // 所有输出都从这里走：编辑区启动后改成 editor.print，输出就自动插到输入行上方。
@@ -547,27 +548,18 @@ async function main() {
    * 进度（工具卡片）和结果（正文 / 结束摘要），所以这里按 durable 事件回放一轮。
    * 只回放最后一轮：整段历史回放会把屏幕刷爆。
    */
-  function resumeFromSnapshot(snapshot) {
-    const records = Array.isArray(snapshot?.records) ? snapshot.records : [];
-    const events = records.map((record) => record?.event ?? record).filter((event) => event && event.type);
-    let start = 0;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (events[i].type === "turn/start") { start = i; break; }
-    }
-    const slice = events.slice(start);
-    const active = snapshot?.assistantStream?.activeAttempt || (slice.length > 0 && slice[slice.length - 1].type !== "turn/end");
-    if (slice.length === 0) {
-      if (active) beginResumedTurn();
-      return;
-    }
-
-    OUT(dim(`  ⟲ 恢复最近一轮${active ? "（仍在运行）" : ""}\n`));
+  /** 把一串 wire 事件紧凑回放出来（离开窗口期间产生的输出）。 */
+  function renderHistoryEvents(events) {
     const mdLocal = { inCode: false, lang: "" };
-    for (const event of slice) {
+    let shown = 0;
+    for (const event of events) {
       switch (event.type) {
         case "user/message": {
           const { text } = contentText(event.data?.message?.content);
-          if (text.trim().length > 0) OUT(`${dim(">")} ${clipTo(text.trim().replace(/\s+/g, " "), (process.stdout.columns || 80) - 4)}\n\n`);
+          if (text.trim().length > 0) {
+            OUT(`${dim(">")} ${clipTo(text.trim().replace(/\s+/g, " "), (process.stdout.columns || 80) - 4)}\n\n`);
+            shown += 1;
+          }
           break;
         }
         case "assistant/message": {
@@ -575,6 +567,7 @@ async function main() {
           if (reasoning.trim().length > 0) OUT(`  ${dim("▪")} ${dim(`Thought ${fmtCount(reasoning.trim().length)} 字`)}\n`);
           if (text.trim().length > 0) {
             for (const line of text.trim().split("\n")) OUT("  " + renderMarkdownLine(line, mdLocal) + "\n");
+            shown += 1;
           }
           break;
         }
@@ -583,6 +576,7 @@ async function main() {
           const title = toolTitle(name);
           const arg = clipTo(toolArgText(name, event.data?.arguments), Math.max(12, (process.stdout.columns || 80) - title.length - 8));
           OUT(`  ${dim("●")} ${classifyTool(name).color(title)}${dim("(")}${dim(arg)}${dim(")")}\n`);
+          shown += 1;
           break;
         }
         case "tool/result": {
@@ -593,15 +587,50 @@ async function main() {
           OUT(`  ${dim("└")} ${failed ? red(clipTo(String(body), 70)) : dim(clipTo(String(body), 70))}\n`);
           break;
         }
-        case "turn/end": {
+        case "turn/end":
           OUT(`  ${dim("▪")} ${dim("上一轮已结束")}\n`);
           break;
-        }
         default:
           break;
       }
     }
+    return shown;
+  }
+
+  /**
+   * 重连时补齐输出：
+   *   snapshot 只带最近 N 条，hasMore 时用 session/page 往回翻到上次看到的 seq，
+   *   然后按顺序回放，最后把游标推到最新——这样离开多久都不会只剩最后一轮。
+   */
+  async function resumeFromSnapshot(snapshot, sessionIdForCursor) {
+    const records = Array.isArray(snapshot?.records) ? snapshot.records : [];
+    const events = records.map((record) => record?.event ?? record).filter((event) => event && event.type);
+    const latestSeq = snapshot?.cursor ?? (events.length > 0 ? eventSeq(events[events.length - 1]) : 0);
+    const seen = readCursor(STATE_DIR, sessionIdForCursor);
+
+    let older = [];
+    const firstSeq = events.length > 0 ? eventSeq(events[0]) : null;
+    if (snapshot?.hasMore && firstSeq !== null && seen > 0 && firstSeq > seen + 1) {
+      OUT(dim(`  ⟲ 补全离开期间的输出…\n`));
+      try { older = await fetchOlder(client, sessionIdForCursor, firstSeq, seen); } catch { older = []; }
+    }
+
+    const replay = [...older, ...events].filter((event) => (eventSeq(event) ?? 0) > seen);
+    const active = !!snapshot?.assistantStream?.activeAttempt
+      || (events.length > 0 && events[events.length - 1].type !== "turn/end");
+
+    if (replay.length === 0) {
+      if (latestSeq) writeCursor(STATE_DIR, sessionIdForCursor, latestSeq);
+      if (active) beginResumedTurn();
+      return;
+    }
+
+    const away = older.length > 0 || seen > 0;
+    OUT(dim(`  ⟲ ${away ? "补全离开期间的输出" : "恢复最近一轮"}${active ? "（仍在运行）" : ""} · ${replay.length} 条事件\n`));
+    if (older.length >= 500 * 3) OUT(dim("  … 更早的部分已省略，可用 /resume 查看\n"));
+    renderHistoryEvents(replay);
     OUT("\n");
+    if (latestSeq) writeCursor(STATE_DIR, sessionIdForCursor, latestSeq);
     if (active) beginResumedTurn();
   }
 
@@ -624,7 +653,7 @@ async function main() {
         if (item.type === "snapshot") {
           const projection = item.projections?.values ?? {};
           if (projection.contextWindow) contextWindow = projection.contextWindow;
-          resumeFromSnapshot(item);
+          void resumeFromSnapshot(item, id);
           return;
         }
         if (item.type === "assistant-stream") { onFrameDelta(item.frame); return; }
@@ -733,15 +762,50 @@ async function main() {
     needsBlank = true;
   }
 
+  // 游标节流写盘：每 1.5s 最多写一次，turn/end 时强制写
+  let cursorTimer = null;
+  let pendingSeq = 0;
+  function noteSeq(seq) {
+    if (!seq || !sessionId) return;
+    pendingSeq = seq;
+    if (cursorTimer) return;
+    cursorTimer = setTimeout(() => {
+      cursorTimer = null;
+      if (pendingSeq) { writeCursor(STATE_DIR, sessionId, pendingSeq); pendingSeq = 0; }
+    }, 1500);
+  }
+  function flushSeq() {
+    if (cursorTimer) { clearTimeout(cursorTimer); cursorTimer = null; }
+    if (pendingSeq && sessionId) { writeCursor(STATE_DIR, sessionId, pendingSeq); pendingSeq = 0; }
+  }
+
   function onEvent(raw) {
     const event = raw && raw.event ? raw.event : raw;
     if (!event?.type) return;
+    if (typeof event.seq === "number") noteSeq(event.seq);
     switch (event.type) {
       case "team/mode": {
         if (typeof event.data?.enabled === "boolean") {
           teamEnabled = event.data.enabled;
           syncStatus();
         }
+        break;
+      }
+      case "todo/write": {
+        // 对齐 Claude CLI 的待办清单：一行摘要 + 未完成项
+        const todos = event.data?.todos || [];
+        if (!Array.isArray(todos) || todos.length === 0) break;
+        const done = todos.filter((t) => t?.status === "completed").length;
+        enqueueJob(async () => {
+          if (needsBlank) { OUT("\n"); }
+          OUT(`  ${dim("▣")} ${dim(`待办 ${done}/${todos.length}`)}\n`);
+          for (const t of todos.slice(0, 5)) {
+            const mark = t.status === "completed" ? green("✓") : (t.status === "in_progress" ? yellow("▸") : dim("·"));
+            OUT(`    ${mark} ${dim(clipTo(String(t.content || t.title || ""), (process.stdout.columns || 80) - 8))}\n`);
+          }
+          if (todos.length > 5) OUT(dim(`    … 还有 ${todos.length - 5} 项\n`));
+          needsBlank = true;
+        });
         break;
       }
       case "request/context": {
@@ -863,6 +927,7 @@ async function main() {
             startAnim("Working", 0);
             return;
           }
+          flushSeq();
           const hadPromise = !!turnDone;
           turnDone?.();
           turnDone = null;

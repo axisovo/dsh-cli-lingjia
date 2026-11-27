@@ -30,6 +30,7 @@ ${pkg.name || "dsh-cli"} ${pkg.version || ""} — DeepSeek Harness 终端客户�
 用法
   ds                  进入交互界面（连接本机 dsh web）
   ds --lean           轻量模式：不画启动横幅、降低重绘频率、少打装饰
+  ds -p "任务"         一次性执行，只打印最终回答（--json / --continue）
   ds --help           显示本帮助
   ds --version        显示版本
 
@@ -42,6 +43,22 @@ ${pkg.name || "dsh-cli"} ${pkg.version || ""} — DeepSeek Harness 终端客户�
 界面上输入 / 查看全部命令（/help /model /think /team /usage /resume /stop …）。
 `);
   process.exit(0);
+}
+
+// 一次性模式：dsh -p "任务"（对齐 claude -p）
+const argv = process.argv.slice(2);
+const printIndex = argv.findIndex((a) => a === "-p" || a === "--print");
+if (printIndex >= 0) {
+  const rest = argv.slice(printIndex + 1);
+  const json = rest.includes("--json");
+  const resume = rest.includes("--continue") || rest.includes("-c");
+  const prompt = rest.filter((a) => !a.startsWith("-")).join(" ").trim();
+  if (!prompt) {
+    process.stderr.write('用法：dsh -p "任务描述" [--json] [--continue]\n');
+    process.exit(2);
+  }
+  const { runPrint } = await import(path.join(ROOT, "src", "dsh-print.mjs"));
+  process.exit(await runPrint({ prompt, json, resume }));
 }
 
 await import(path.join(ROOT, "src", "dsh-live.mjs"));
