@@ -5,8 +5,12 @@
 ![node](https://img.shields.io/badge/node-%E2%89%A518-green)
 ![license](https://img.shields.io/github/license/axisovo/dsh-cli-lingjia)
 
-> **DeepSeek Harness 的纯 CLI 客户端，与 `dsh-purge-lingjia`（破甲）深度集成。**
-> 基础能力一个不砍：逐 token 流式、思考可见、工具卡片、内联 diff、排队/插入输入、断线恢复、团队协作。
+> **轻量、快速、为「写代码」而生的终端客户端。**
+> 不加载图形界面，不做多余重绘；启动一行标题就完事，剩下的全是代码、diff 和命令。
+> 深度学习集成 `dsh-purge-lingjia`（破甲）：`/purge` 一条命令看补丁、自检、应用、回滚。
+
+**什么时候用它**：ssh 进设备、tmux 里挂长任务、改代码看 diff、批量跑命令。
+**什么时候别用它**：想看文档预览、轨迹图、插件管理面板 —— 那是 [dsh-mobile](https://github.com/axisovo/dsh-mobile) 的活。
 
 ## 和 dsh-ios-roothide 的区别
 
@@ -16,6 +20,38 @@
 | 破甲集成 | 仅可作为普通插件存在 | ✅ **一等公民**：`/purge` 全套命令 |
 | 部署形态 | 双端 deb（slim/cli/full） | CLI 专用，体积更小 |
 | 基础功能 | 全量 | **全量，不阉割** |
+
+## 轻量模式（写代码主场）
+
+两个开关，按需组合：
+
+```bash
+ds --lean                     # 不画启动横幅、降低重绘到 220ms、少打装饰
+dsh web --profile cli         # 服务端只加载 cli profile（60 KB）而不是 web（7.3 MB）
+```
+
+实测对比：
+
+| | 普通 | `--lean` |
+|---|---|---|
+| 启动横幅 | 7 行（含鲸鱼像素画） | **1 行** |
+| 重绘频率 | 70 ms/帧（14 fps 动效） | 220 ms/帧 |
+| 首屏可用 | 等动画画完 | 立刻可输入 |
+
+`--profile cli` 是更狠的一刀：`cli` profile 只装 `dsh-base + dsh-headless + dsh-purge-community`，
+插件数从两三百降到个位数，冷启动从 88 s 降到十几秒量级——代价是没有 web 界面所需的那些插件。
+
+推荐组合：
+
+```bash
+# 只写代码
+dsh web --profile cli --port 3081 &
+DSH_HOME=~/.dsh ds --lean
+
+# 既要写代码又要偶尔看网页
+dsh web --profile web --port 3081 &
+DSH_HOME=~/.dsh ds
+```
 
 ## 破甲集成
 

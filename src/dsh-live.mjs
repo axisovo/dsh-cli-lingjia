@@ -24,6 +24,9 @@ const HOME = process.env.DSH_HOME
   || path.join(process.env.HOME || process.cwd(), ".dsh");
 const SESSION_FILE = path.join(HOME, "dsh-purge", "live-session");
 const SERVER_PORT = Number(process.env.DSH_PORT || 3081);
+/** 轻量模式：为"写代码"场景省掉装饰与高频重绘，追求启动快、输出干净。 */
+const LEAN = process.env.DSH_CLI_LEAN === "1";
+const FRAME_TICK = LEAN ? 220 : 70;
 
 const ESC = "\x1b[";
 const fmtCount = (n) => (n >= 10000 ? (n / 1000).toFixed(0) + "k" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
@@ -246,6 +249,11 @@ function renderDiffPanel(diff) {
 
 
 function banner(sessionId) {
+  if (LEAN) {
+    const ver = dshVersion();
+    OUT(`  ${bold("dsh")} ${dim("v" + ver)} ${dim("·")} ${dim(sessionId ? sessionId.slice(0, 16) : "新会话")} ${dim("· /help")}\n\n`);
+    return;
+  }
   // pty/部分终端不上报宽度，回退 80，否则鲸鱼会被判成"放不下"而不画
   const cols = process.stdout.columns || 80;
   const width = cols > 20 ? Math.min(cols - 2, 72) : 44;
@@ -611,7 +619,7 @@ async function main() {
         tokens: animTokens,
         phase: animPhase,
       }));
-      animTimer = setTimeout(paint, TICK);
+      animTimer = setTimeout(paint, FRAME_TICK);
     };
     if (animTimer) { clearTimeout(animTimer); animTimer = null; }
     paint();

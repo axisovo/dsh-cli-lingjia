@@ -21,12 +21,15 @@ if (args.has("--version") || args.has("-v")) {
   process.exit(0);
 }
 
+if (args.has("--lean")) process.env.DSH_CLI_LEAN = "1";
+
 if (args.has("--help") || args.has("-h")) {
   process.stdout.write(`
 ${pkg.name || "dsh-cli"} ${pkg.version || ""} — DeepSeek Harness 终端客户端
 
 用法
   ds                  进入交互界面（连接本机 dsh web）
+  ds --lean           轻量模式：不画启动横幅、降低重绘频率、少打装饰
   ds --help           显示本帮助
   ds --version        显示版本
 

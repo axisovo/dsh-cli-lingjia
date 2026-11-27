@@ -1,7 +1,7 @@
 {
   "name": "dsh-cli-lingjia",
   "version": "0.1.0",
-  "description": "终端客户端 for DeepSeek Harness，深度集成 dsh-purge-lingjia（破甲）：补丁状态、自检、应用/回滚/重启一站可达；完整保留流式、diff、排队/插入等基础能力。",
+  "description": "DeepSeek Harness 的轻量快速 CLI（写代码向）：一行启动、低重绘、键盘流、内联 diff、排队/插入；深度集成破甲 /purge。",
   "type": "module",
   "bin": {
     "ds": "bin/ds.mjs"
@@ -34,9 +34,14 @@
     "cli",
     "tui",
     "terminal",
-    "agent",
-    "llm",
-    "coding-agent"
+    "lightweight",
+    "coding",
+    "diff",
+    "purge",
+    "lingjia",
+    "ios",
+    "jailbreak",
+    "roothide"
   ],
   "license": "MIT",
   "author": "axisovo",
