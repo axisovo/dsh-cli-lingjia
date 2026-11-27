@@ -1,0 +1,12 @@
+Package: com.axisovo.dsh-cli-lingjia
+Name: DSH CLI (lingjia)
+Version: __VERSION__
+Architecture: iphoneos-arm64
+Description: DeepSeek Harness 纯 CLI 客户端，集成破甲（dsh-purge-lingjia）。
+ 提供 ds 命令行与 /purge 全套命令，不含 web 端适配层。
+Maintainer: axisovo
+Author: axisovo
+Section: Development
+Priority: optional
+Depends: firmware (>= 15.0)
+Tag: purpose::extension, role::hacker

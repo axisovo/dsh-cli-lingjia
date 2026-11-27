@@ -1,0 +1,51 @@
+{
+  "name": "dsh-cli-lingjia",
+  "version": "0.1.0",
+  "description": "终端客户端 for DeepSeek Harness，深度集成 dsh-purge-lingjia（破甲）：补丁状态、自检、应用/回滚/重启一站可达；完整保留流式、diff、排队/插入等基础能力。",
+  "type": "module",
+  "bin": {
+    "ds": "bin/ds.mjs"
+  },
+  "exports": {
+    ".": "./src/dsh-live.mjs",
+    "./protocol": "./src/dsh-remote.mjs"
+  },
+  "files": [
+    "INSTALL.txt",
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "scripts": {
+    "start": "node bin/ds.mjs",
+    "check": "node --check src/dsh-live.mjs && node --check src/dsh-remote.mjs && node --check src/dsh-input.mjs && node --check src/dsh-anim.mjs && node --check src/dsh-diff.mjs && node --check src/dsh-whale.mjs"
+  },
+  "keywords": [
+    "deepseek",
+    "harness",
+    "cli",
+    "tui",
+    "terminal",
+    "agent",
+    "llm",
+    "coding-agent"
+  ],
+  "license": "MIT",
+  "author": "axisovo",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/axisovo/dsh-cli-lingjia.git"
+  },
+  "bugs": {
+    "url": "https://github.com/axisovo/dsh-cli-lingjia/issues"
+  },
+  "homepage": "https://github.com/axisovo/dsh-cli-lingjia#readme"
+}

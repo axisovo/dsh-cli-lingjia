@@ -1,0 +1,46 @@
+dsh-cli-lingjia — 安装
+================================================================
+
+本仓库只含 CLI 端。服务端（dsh web）与破甲插件需要另外存在。
+
+1. 拉代码（在 newteam 里）
+----------------------------------------------------------------
+  cd <newteam 目录>
+  git clone https://github.com/axisovo/dsh-cli-lingjia.git
+  cd dsh-cli-lingjia
+  npm install --omit=dev
+
+2. 起 cli
+----------------------------------------------------------------
+  export DSH_HOME=~/.dsh
+  export DSH_PORT=3081
+  node bin/ds.mjs
+
+  # 越狱 iOS / 无 JIT
+  export DSH_WS_MODULE=/path/to/ws
+  <node> --jitless bin/ds.mjs
+
+  注意：需要在 newteam 中唤起后再使用。
+
+3. 破甲
+----------------------------------------------------------------
+  /purge            查看状态
+  /purge selfcheck  自检
+  /purge apply      应用补丁
+  /purge revert     回滚
+  /purge restart    重启宿主
+
+  依赖宿主已安装 dsh-purge-lingjia。
+
+4. 装成越狱插件（可选）
+----------------------------------------------------------------
+  ./packaging/build-deb.sh --tier=slim    # 约 5 MB
+  ./packaging/build-deb.sh --tier=cli     # 约 41 MB，自带运行时
+  dpkg -i dist/*.deb
+
+5. 常见问题
+----------------------------------------------------------------
+  「找不到启动令牌」   DSH_HOME 指错，确认有 .launch-token
+  「找不到 ws 模块」   npm install 没跑，或设置 DSH_WS_MODULE
+  /purge 报 404        宿主没装 dsh-purge-lingjia
+================================================================
