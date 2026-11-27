@@ -75,6 +75,36 @@ DSH_HOME=~/.dsh ds
   备份 有   shim missing
 ```
 
+## 模型与 API 配置
+
+密钥写在**服务端**（`llm-pi-ai` 命名空间），客户端只做读写代理，不改本地文件。
+
+```bash
+/settings                        # 当前模型 + 各厂家配置状态
+/settings providers              # 预置厂家明细（接口 / baseURL / 内置模型）
+/settings key claude sk-ant-…    # 写密钥
+/settings key zhipu <KEY>        # 目录外厂家会自动补 models
+/settings add my-provider https://api.example.com/v1 openai-completions model-a model-b
+/settings model anthropic/claude-sonnet-4-5
+/settings open                   # 在服务端打开设置文档
+```
+
+| 参数 | 厂家 | 接口 | 说明 |
+|---|---|---|---|
+| `deepseek` | DeepSeek | openai-completions | 也支持网页端账号登录（`deepseek-account`） |
+| `anthropic` | Claude | anthropic-messages | pi-ai 内置模型目录 |
+| `openai` | GPT | openai-completions | 同上 |
+| `xai` | Grok | openai-completions | 同上 |
+| `minimax` | MiniMax | openai-completions | 同上 |
+| `google` | Gemini | openai-completions | 同上 |
+| `openrouter` | OpenRouter | openai-completions | 同上 |
+| `zhipu` | GLM（智谱） | openai-completions | **目录里没有，写入时自动补 models** |
+| `moonshot` | Kimi | openai-completions | 同上 |
+
+底层：读 `settings/describe`，写 `settings/mutate`（`path` 是数组，如 `["providers","anthropic","apiKey"]`），
+切模型走 `session/selectModel`。服务端会校验 provider 必须能解析出模型，所以 GLM/Kimi 这类
+目录外厂家必须同时写 `api` / `baseURL` / `models` —— CLI 已自动处理。
+
 ## 快速开始
 
 ```bash
@@ -98,6 +128,8 @@ export DSH_WS_MODULE=/path/to/dsh-home/profiles/dsh-tui/node_modules/ws
 
 | 命令 | 作用 |
 |---|---|
+| `/settings [...]` | 模型与 API：providers / key / add / model / open |
+| `/memory [...]` | 记忆：list / show / stats / resume |
 | `/purge [...]` | 破甲状态 / 自检 / 应用 / 回滚 / 重启 / 规则 / 审计 |
 | `/team [on\|off]` | 团队智能体协作模式 |
 | `/model [名字]` `/think [级别]` | 模型与思考深度 |

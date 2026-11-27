@@ -1,10 +1,10 @@
 {
   "name": "dsh-cli-lingjia",
-  "version": "0.1.0",
-  "description": "DeepSeek Harness 的轻量快速 CLI（写代码向）：一行启动、低重绘、键盘流、内联 diff、排队/插入；深度集成破甲 /purge。",
+  "version": "0.3.1",
+  "description": "DeepSeek Harness 的轻量 CLI（写代码向），深度集成破甲 /purge；只读继承本机 dsh 记忆（会话/规则/破甲数据），不改动原有数据。",
   "type": "module",
   "bin": {
-    "ds": "bin/ds.mjs"
+    "dsh": "bin/ds.mjs"
   },
   "exports": {
     ".": "./src/dsh-live.mjs",

@@ -1,0 +1,254 @@
+#!/bin/sh
+# dsh — dsh-cli-lingjia 的 CLI 启动器
+#
+#   dsh              正常进入界面
+#   dsh --doctor     深度诊断：模块 / 环境 / 端口，逐项给出结论
+#   dsh --safe       强制安全模式（诊断 + 自动修复后继续）
+#   dsh --repair     只修复不启动
+#   dsh --reset      清空失败计数（退出安全模式的锁定）
+#
+# 安全模式触发条件：连续两次启动都在 10 秒内失败。
+# 进入后先定位坏在哪（配置语法 / 源码语法 / 缺文件 / 缺环境），能修的自动修，
+# 然后回到正常模式继续跑。
+set -eu
+
+PKG=dsh-cli-lingjia
+CONF="/var/jb/etc/${PKG}.conf"
+SHARE="/var/jb/usr/share/${PKG}"
+
+# 配置文件可能被改坏；语法不通时忽略它，让安全模式仍能起来修复
+if [ -f "$CONF" ]; then
+  if sh -n "$CONF" 2>/dev/null; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+  else
+    echo "警告：$CONF 语法错误，已忽略（dsh --safe 可自动修复）" >&2
+  fi
+fi
+
+DSH_ROOT="${DSH_ROOT:-/var/mobile/dsh/dsh-ios}"
+DSH_HOME="${DSH_HOME:-$DSH_ROOT/dsh-home}"
+DSH_PORT="${DSH_PORT:-3081}"
+DSH_NODE_ARGS="${DSH_NODE_ARGS:---jitless}"
+
+STATE_DIR="$DSH_HOME/${PKG}"
+STATE="$STATE_DIR/state"
+mkdir -p "$STATE_DIR" 2>/dev/null || STATE_DIR="${TMPDIR:-/tmp}/${PKG}"
+STATE="$STATE_DIR/state"
+
+NODE="${DSH_NODE:-}"
+[ -n "$NODE" ] || NODE="$DSH_ROOT/node"
+[ -x "$NODE" ] || NODE="$(command -v node || true)"
+
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+bad()  { printf '  \033[31m✗\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+
+node_sees() { [ -n "$NODE" ] && "$NODE" -e 'process.exit(require("fs").existsSync(process.argv[1])?0:1)' "$1" 2>/dev/null; }
+
+# shell 视角 → node 视角（RootHide: /var/jb -> /，但 node 只认 <AppGroup>/.jbroot）
+as_node() {
+  p="$1"
+  node_sees "$p" && { printf '%s' "$p"; return; }
+  case "$p" in
+    /usr/*|/bin/*|/etc/*|/Library/*|/var/jb/*)
+      for base in /var/mobile/Containers/Shared/AppGroup/.jbroot-*; do
+        [ -d "$base/.jbroot" ] || continue
+        c="$base/.jbroot${p#/var/jb}"
+        node_sees "$c" && { printf '%s' "$c"; return; }
+      done ;;
+  esac
+  for base in /var/mobile/Containers/Shared/AppGroup/.jbroot-*; do
+    c="$base$p"
+    node_sees "$c" && { printf '%s' "$c"; return; }
+  done
+  printf '%s' "$p"
+}
+
+SHARE_N="$(as_node "$SHARE")"
+HOME_N="$(as_node "$DSH_HOME")"
+
+# ── 状态文件 ──────────────────────────────────────────────
+state_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -1; }
+state_set() {
+  tmp="$STATE.tmp.$$"
+  { [ -f "$STATE" ] && grep -v "^$1=" "$STATE" || true; echo "$1=$2"; } > "$tmp" 2>/dev/null && mv "$tmp" "$STATE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+}
+
+# ── 诊断 ──────────────────────────────────────────────────
+problems=0
+diagnose() {
+  problems=0
+  echo "诊断"
+  [ -n "${NODE:-}" ] && [ -x "$NODE" ] && ok "node $("$NODE" --version 2>/dev/null)" || { bad "node 不可用（在 $CONF 里配 DSH_NODE）"; problems=$((problems+1)); }
+
+  [ -f "$SHARE_N/bin/ds.mjs" ] && ok "入口 $SHARE_N/bin/ds.mjs" || { bad "入口缺失 $SHARE_N/bin/ds.mjs"; problems=$((problems+1)); }
+  [ -d "$SHARE_N/src" ] && ok "源码目录" || { bad "源码目录缺失"; problems=$((problems+1)); }
+
+  # 逐文件语法检查：用户改坏了哪个文件，这里会点名
+  if [ -n "${NODE:-}" ] && [ -d "$SHARE_N/src" ]; then
+    broken=""
+    for f in "$SHARE_N"/src/*.mjs "$SHARE_N"/bin/ds.mjs; do
+      [ -f "$f" ] || continue
+      "$NODE" --check "$f" >/dev/null 2>&1 || broken="$broken $(basename "$f")"
+    done
+    [ -z "$broken" ] && ok "源码语法（全部通过）" || { bad "语法错误：$broken"; problems=$((problems+1)); }
+  fi
+
+  [ -f "$SHARE_N/src/vendor/ws/index.js" ] && ok "内置 ws" || { warn "内置 ws 缺失（可用 DSH_WS_MODULE 指定外部副本）"; }
+
+  if [ -f "$CONF" ]; then
+    sh -n "$CONF" 2>/dev/null && ok "配置文件语法 $CONF" || { bad "配置文件语法错误：$CONF"; problems=$((problems+1)); }
+  else
+    warn "配置文件不存在（用默认值）"
+  fi
+
+  [ -f "$HOME_N/.launch-token" ] && ok "启动令牌" || { bad "缺 .launch-token（DSH_HOME=$DSH_HOME）"; problems=$((problems+1)); }
+  [ -d "$DSH_ROOT/dsh" ] && ok "dsh 运行时 $DSH_ROOT" || { warn "DSH_ROOT 下没有 dsh 目录：$DSH_ROOT"; }
+
+  if [ -n "${NODE:-}" ] && "$NODE" -e 'const n=require("node:net");const s=n.connect(Number(process.argv[1]),"127.0.0.1");s.on("connect",()=>{s.destroy();process.exit(0)});s.on("error",()=>process.exit(1));setTimeout(()=>process.exit(1),800);' "$DSH_PORT" 2>/dev/null; then
+    ok "端口 $DSH_PORT 已开"
+  else
+    warn "端口 $DSH_PORT 未开（服务没起来，clI 会连不上）"
+  fi
+
+  other="$(command -v -a dsh 2>/dev/null | sed -n '2p' || true)"
+  [ -z "$other" ] && ok "命令无冲突" || warn "PATH 里还有另一个 dsh：$other"
+
+  echo "  已装版本 $(dpkg -s "$PKG" 2>/dev/null | awk '/^Version:/{print $2}')"
+  return 0
+}
+
+# ── 修复 ──────────────────────────────────────────────────
+repair() {
+  echo "修复"
+  fixed=0
+
+  # 1) 配置语法坏 → 用包内模板恢复
+  if [ -f "$CONF" ] && ! sh -n "$CONF" 2>/dev/null; then
+    ts=$(date +%s)
+    cp "$CONF" "$CONF.broken.$ts" 2>/dev/null || true
+    if [ -f "$SHARE/packaging/host.conf" ]; then
+      cp "$SHARE/packaging/host.conf" "$CONF"
+      ok "配置语法错误，已用模板恢复（旧文件：$CONF.broken.$ts）"
+      fixed=$((fixed+1))
+    else
+      bad "配置语法错误，且找不到模板 $SHARE/packaging/host.conf"
+    fi
+  fi
+
+  # 2) 源码语法坏 → 从安装时留的快照恢复
+  if [ -d "$SHARE/.pristine/src" ] && [ -n "${NODE:-}" ]; then
+    for f in "$SHARE_N"/src/*.mjs; do
+      [ -f "$f" ] || continue
+      name=$(basename "$f")
+      if ! "$NODE" --check "$f" >/dev/null 2>&1; then
+        if [ -f "$SHARE/.pristine/src/$name" ]; then
+          ts=$(date +%s)
+          cp "$f" "$f.broken.$ts" 2>/dev/null || true
+          cp "$SHARE/.pristine/src/$name" "$f"
+          ok "恢复损坏文件 $name（旧文件：$name.broken.$ts）"
+          fixed=$((fixed+1))
+        else
+          bad "$name 语法错误且没有快照，建议重装：dpkg -i dsh-cli-lingjia_*_all.deb"
+        fi
+      fi
+    done
+  elif [ -n "${NODE:-}" ]; then
+    warn "没有源码快照（$SHARE/.pristine），无法自动恢复文件"
+  fi
+
+  # 3) 状态锁死 → 清零
+  if [ "$(state_get fails 2>/dev/null || echo 0)" -ge 2 ] 2>/dev/null; then
+    state_set fails 0
+    ok "失败计数已清零"
+    fixed=$((fixed+1))
+  fi
+
+  [ "$fixed" -eq 0 ] && warn "没有可自动修复的问题（上面诊断里标 ✗ 的需要人工处理）"
+  return 0
+}
+
+# ── 参数 ──────────────────────────────────────────────────
+MODE="normal"
+case "${1:-}" in
+  --doctor) MODE="doctor" ;;
+  --safe)   MODE="safe" ;;
+  --repair) MODE="repair" ;;
+  --reset)  state_set fails 0; echo "失败计数已清零"; exit 0 ;;
+esac
+
+fails=$(state_get fails 2>/dev/null || echo 0)
+[ -n "$fails" ] 2>/dev/null || fails=0
+last=$(state_get last_fail 2>/dev/null || echo 0)
+[ -n "$last" ] 2>/dev/null || last=0
+
+# 连续失败 ≥2 次，且在 10 分钟内 → 自动进安全模式
+if [ "$MODE" = "normal" ] && [ "$fails" -ge 2 ] 2>/dev/null; then
+  now=$(date +%s)
+  if [ $((now - last)) -lt 600 ] 2>/dev/null; then MODE="safe"; fi
+fi
+
+if [ "$MODE" = "doctor" ]; then diagnose; exit 0; fi
+
+if [ "$MODE" = "safe" ]; then
+  printf '\n\033[33m进入安全模式\033[0m（连续 %s 次启动失败，最后一次 %s）\n\n' "$fails" "$(date -r "$last" '+%F %T' 2>/dev/null || echo 未知)"
+  diagnose
+  echo ""
+  repair
+  echo ""
+  echo "修复完成，回到正常模式…"
+  echo ""
+fi
+
+if [ "$MODE" = "repair" ]; then
+  diagnose
+  echo ""
+  repair
+  exit 0
+fi
+
+if [ -z "${NODE:-}" ] || [ ! -x "$NODE" ]; then
+  echo "找不到 node；在 $CONF 里配置 DSH_NODE" >&2
+  exit 1
+fi
+
+if [ ! -f "$SHARE_N/bin/ds.mjs" ]; then
+  echo "安装不完整：$SHARE_N/bin/ds.mjs 不存在" >&2
+  echo "跑 dsh --doctor 看详情" >&2
+  exit 1
+fi
+
+export DSH_HOME="$HOME_N" DSH_PORT
+LOG_DIR="$HOME_N/logs"
+mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="${TMPDIR:-/tmp}"
+LOG="$LOG_DIR/ds-stderr.log"
+
+started=$(date +%s)
+set +e
+"$NODE" $DSH_NODE_ARGS "$SHARE_N/bin/ds.mjs" "$@" 2>>"$LOG"
+code=$?
+set -e
+elapsed=$(( $(date +%s) - started ))
+
+# 启动 10 秒内就失败 → 记一次失败；正常退出或长跑后退出 → 清零
+if [ "$code" -ne 0 ] && [ "$elapsed" -lt 10 ]; then
+  fails=$(( ${fails:-0} + 1 ))
+  state_set fails "$fails"
+  state_set last_fail "$(date +%s)"
+else
+  state_set fails 0
+fi
+
+if [ "$code" -ne 0 ]; then
+  echo "" >&2
+  missing=$(grep -m1 "Cannot find module" "$LOG" 2>/dev/null || true)
+  [ -n "$missing" ] && echo "  缺模块：$missing" >&2
+  echo "  启动失败（退出码 $code，耗时 ${elapsed}s），完整日志：$LOG" >&2
+  tail -n 6 "$LOG" 2>/dev/null | sed 's/^/    /' >&2
+  if [ "$fails" -ge 2 ] 2>/dev/null; then
+    echo "" >&2
+    echo "  再执行一次 dsh 将自动进入安全模式并尝试修复；也可现在跑 dsh --safe" >&2
+  fi
+fi
+exit "$code"

@@ -32,7 +32,7 @@ VERSION="${PKG_VERSION:-0.0.0}"
 for arg in "$@"; do
   case "$arg" in -*) ;; *) case "$arg" in slim|cli|full) ;; *) VERSION="$arg" ;; esac ;; esac
 done
-ARCH="iphoneos-arm64"
+ARCH="all"   # 跨 arm64 / arm64e 设备都能装
 STAGE="$ROOT/.build/deb"
 OUT="$ROOT/dist"
 
@@ -54,7 +54,10 @@ for item in src bin web docs scripts package.json README.md INSTALL.txt LICENSE 
   [ -e "$ROOT/$item" ] && cp -a "$ROOT/$item" "$SHARE/"
 done
 mkdir -p "$SHARE/packaging"
-cp "$ROOT/packaging/deb/var/jb/etc/dsh-ios-roothide.conf" "$SHARE/packaging/dsh-ios-roothide.conf"
+# 把 conf 模板一起带上（安装后 postinst 会复制到 /var/jb/etc/<包名>.conf）
+for tmpl in "$ROOT"/packaging/deb/var/jb/etc/*.conf; do
+  [ -f "$tmpl" ] && cp "$tmpl" "$SHARE/packaging/host.conf" && break
+done
 
 # 3) 清掉不该进包的东西
 find "$STAGE" -name '*.bak-web' -delete 2>/dev/null || true

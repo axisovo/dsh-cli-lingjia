@@ -12,6 +12,8 @@ import { activityLine, TICK, grayscalePalette } from "./dsh-anim.mjs";
 import { renderWhale } from "./dsh-whale.mjs";
 import { LineEditor, textWidth, stripAnsi } from "./dsh-input.mjs";
 import { PurgeClient, summarizeStatus } from "./dsh-purge.mjs";
+import { listSessions, allSessions, inventory, peek, readOnlySize, formatBytes, formatAge } from "./dsh-memory.mjs";
+import { PRESETS, preset, maskKey, pick, describe as settingsDescribe, setKey, setProvider, removeProvider, setDefaultModel } from "./dsh-settings.mjs";
 import { alignLines, withLineNumbers, trimContext, diffStats } from "./dsh-diff.mjs";
 
 // 所有输出都从这里走：编辑区启动后改成 editor.print，输出就自动插到输入行上方。
@@ -22,7 +24,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.DSH_HOME
   || process.env.DSH_DIR
   || path.join(process.env.HOME || process.cwd(), ".dsh");
-const SESSION_FILE = path.join(HOME, "dsh-purge", "live-session");
+// 会话指针放在我们自己的目录里 —— **绝不往 dsh-purge-*/ 里写任何东西**，
+// 那里是破甲插件的数据（applied.json / backups / grants），继承记忆不能动它。
+const STATE_DIR = path.join(HOME, "dsh-cli-lingjia");
+const SESSION_FILE = path.join(STATE_DIR, "live-session");
+const LEGACY_SESSION_FILE = path.join(HOME, "dsh-purge", "live-session");
 const SERVER_PORT = Number(process.env.DSH_PORT || 3081);
 /** 轻量模式：为"写代码"场景省掉装饰与高频重绘，追求启动快、输出干净。 */
 const LEAN = process.env.DSH_CLI_LEAN === "1";
@@ -453,6 +459,8 @@ const COMMANDS = [
   ["/session", "显示当前会话 id"],
   ["/team [on|off]", "团队智能体协作模式"],
   ["/purge [子命令]", "破甲：status|apply|revert|selfcheck|restart|rules|audit"],
+  ["/memory [子命令]", "记忆：list|show|resume <n>|stats"],
+  ["/settings [子命令]", "模型：providers|key <厂家> <KEY>|add|model|open"],
   ["/stop", "中断当前回合"],
   ["/clear", "清屏"],
   ["/exit", "退出"],
@@ -477,7 +485,16 @@ async function main() {
     process.exit(1);
   }
 
-  let sessionId = (() => { try { return fs.readFileSync(SESSION_FILE, "utf8").trim(); } catch { return ""; } })();
+  let sessionId = (() => {
+    for (const file of [SESSION_FILE, LEGACY_SESSION_FILE]) {
+      try {
+        const id = fs.readFileSync(file, "utf8").trim();
+        if (id) return id;
+      } catch { /* 没有就下一个 */ }
+    }
+    return "";
+  })();
+  let resumedFrom = "";   // 本次是不是续接来的，横幅里标一下
   let currentProvider = "deepseek-account";
   let currentModel = "deepseek-flash";
   let currentEffort = "high";
@@ -495,12 +512,27 @@ async function main() {
   let observer = null;
   let busy = false;
 
+  /** 启动时自动续接本目录最近的会话（继承 dsh 的记忆）。DSH_NO_RESUME=1 可关闭。 */
+  function autoResume(validIds) {
+    if (process.env.DSH_NO_RESUME === "1") return null;
+    try {
+      const { sessions } = listSessions(HOME, process.cwd());
+      if (sessions.length === 0) return null;
+      // 磁盘上有、服务端已删除的会话续接会「流断开」，所以优先挑服务端认得的
+      if (validIds && validIds.size > 0) {
+        const alive = sessions.find((s) => validIds.has(s.id));
+        return alive || null;
+      }
+      return sessions[0];
+    } catch { return null; }
+  }
+
   async function ensureSession() {
     // 已有 sessionId 就直接复用：再调一次 session/create 可能把它重建成空会话，
     // 而 observer 仍盯在旧 id 上，第二轮就收不到任何事件（实测卡住）。
     if (sessionId) return sessionId;
     sessionId = await client.createSession({ cwd: process.cwd() });
-    try { fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
+    try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
     return sessionId;
   }
 
@@ -966,6 +998,23 @@ async function main() {
   banner(sessionId);
   editor.start();
 
+  // 继承记忆：没有 live-session 时，直接续接本目录最近的会话（与网页端同一份历史）
+  if (!sessionId) {
+    let validIds = null;
+    try {
+      const value = await client.call("session/list", { _request: {} });
+      const items = (value?.items || []).filter((i) => !i.blank);
+      if (items.length > 0) validIds = new Set(items.map((i) => i.sessionId));
+    } catch { /* 服务端不认就退化成挑最新 */ }
+    const recent = autoResume(validIds);
+    if (recent) {
+      sessionId = recent.id;
+      resumedFrom = recent.name;
+      try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, recent.id); } catch { /* 忽略 */ }
+      OUT(dim(`  ↺ 续接上次会话 ${recent.short.slice(0, 8)}（${formatAge(recent.mtime)}，/memory 查看全部）\n\n`));
+    }
+  }
+
   // 一进来就订阅：否则要等用户先发一条消息才会收到 snapshot，
   // 离开终端期间跑的任务进度与结果就永远补不回来。
   if (sessionId) {
@@ -1027,7 +1076,7 @@ async function main() {
       observer?.close();
       observer = null;
       sessionId = "";
-      try { fs.unlinkSync(SESSION_FILE); } catch {}
+      try { fs.unlinkSync(SESSION_FILE); } catch {}   // 只删自己的指针，不动破甲数据
       OUT(dim("  已切到新会话\n"));
       return;
     }
@@ -1180,7 +1229,7 @@ async function main() {
         observer?.close();
         observer = null;
         sessionId = next;
-        try { fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
+        try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
         OUT(dim(`  已分叉到新会话：${sessionId.slice(0, 24)}\n`));
       } catch (error) {
         OUT(`  ${red("×")} ${red(error.message)}\n`);
@@ -1235,9 +1284,163 @@ async function main() {
       observer?.close();
       observer = null;
       sessionId = chosen.sessionId;
-      try { fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
+      try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
       const title = chosen.projections?.values?.title || sessionId;
       OUT(dim(`  已载入：${String(title).slice(0, 40)}\n`));
+      return;
+    }
+    if (line === "/settings" || line === "/setting" || line.startsWith("/settings ") || line.startsWith("/setting ")) {
+      const body = line.replace(/^\/settings?\s*/, "").trim();
+      const parts = body.split(/\s+/).filter(Boolean);
+      const sub = parts[0] || "";
+      try {
+        if (sub === "" || sub === "list") {
+          const info = pick(await settingsDescribe(client));
+          const def = info.defaultModel || {};
+          OUT("\n");
+          OUT(`  ${bold("当前模型")} ${blue(`${def.provider || "?"}/${def.model || "?"}`)}${def.reasoningEffort ? dim(" · 思考 " + def.reasoningEffort) : ""}\n`);
+          OUT("\n  " + bold("厂家") + dim("（● 已配置 · ○ 未配置）") + "\n");
+          for (const p of PRESETS) {
+            const configured = info.providers[p.id];
+            const viaAccount = (def.provider || "").startsWith("deepseek") && p.id === "deepseek";
+            const mark = (configured && configured.apiKey) || viaAccount ? green("●") : dim("○");
+            const key = configured && configured.apiKey ? dim(maskKey(configured.apiKey))
+              : (viaAccount ? dim("（账号登录）") : "");
+            const extra = configured && configured.baseURL ? dim(configured.baseURL) : dim(p.baseURL);
+            OUT(`    ${mark} ${padTo(p.label, 16)} ${extra} ${key}\n`);
+          }
+          const other = Object.keys(info.providers).filter((id) => !PRESETS.some((p) => p.id === id));
+          if (other.length > 0) OUT(dim(`    · 其他已配置：${other.join(", ")}\n`));
+          OUT("\n");
+          OUT(dim("    dsh /settings key <厂家> <KEY>    写入密钥\n"));
+          OUT(dim("    dsh /settings add <id> <baseURL> [api] [models…]   自定义厂家\n"));
+          OUT(dim("    dsh /settings model <provider/model>   切换默认模型\n"));
+          OUT("\n");
+          return;
+        }
+        if (sub === "providers") {
+          OUT("\n");
+          for (const p of PRESETS) {
+            OUT(`  ${bold(p.label)} ${dim("(" + p.id + ")")}\n`);
+            OUT(`    ${dim("接口")} ${p.api}   ${dim("catalog")} ${p.catalog ? "内置" : yellow("需写 models")}\n`);
+            OUT(`    ${dim("默认")} ${p.baseURL}\n`);
+            if (p.models.length > 0) OUT(`    ${dim("模型")} ${p.models.join(", ")}\n`);
+          }
+          OUT("\n");
+          return;
+        }
+        if (sub === "key") {
+          const id = preset(parts[1] || "");
+          const key = parts[2] || "";
+          if (!id) { OUT(`  ${red("×")} 未知厂家：${parts[1] || "(空)"}；可用：${PRESETS.map((p) => p.id).join(", ")}\n`); return; }
+          if (!key) { OUT(`  ${red("×")} 用法：/settings key ${id.id} <你的 KEY>\n`); return; }
+          const info = pick(await settingsDescribe(client));
+          const existing = info.providers[id.id];
+          if (existing) {
+            await setKey(client, id.id, key);
+            OUT(`  ${green("✓")} 已更新 ${id.label} 的密钥 ${dim(maskKey(key))}\n`);
+          } else if (!id.catalog) {
+            // 目录里没有的厂家，必须把 api/baseURL/models 一起写，否则服务端拒绝
+            await setProvider(client, id.id, { api: id.api, baseURL: id.baseURL, apiKey: key, models: id.models });
+            OUT(`  ${green("✓")} 已添加 ${id.label}（含 ${id.models.join(", ")}）密钥 ${dim(maskKey(key))}\n`);
+          } else {
+            await setKey(client, id.id, key);
+            OUT(`  ${green("✓")} 已写入 ${id.label} 的密钥 ${dim(maskKey(key))}\n`);
+          }
+          OUT(dim(`  默认模型用 /settings model ${id.id}/${id.models[0] || "<模型>"} 切换\n`));
+          return;
+        }
+        if (sub === "add") {
+          const [pid, baseURL, api, ...models] = parts.slice(1);
+          if (!pid || !baseURL) { OUT(`  ${red("×")} 用法：/settings add <id> <baseURL> [api] [models…]\n`); return; }
+          await setProvider(client, pid, { baseURL, api: api || "openai-completions", models });
+          OUT(`  ${green("✓")} 已写入自定义厂家 ${bold(pid)}\n`);
+          OUT(dim("  再执行 /settings key " + pid + " <KEY> 填密钥\n"));
+          return;
+        }
+        if (sub === "model") {
+          const arg = parts[1] || "";
+          const [provider, model] = arg.includes("/") ? arg.split("/") : ["", ""];
+          if (!provider || !model) { OUT(`  ${red("×")} 用法：/settings model <provider/model>\n`); return; }
+          const id = await ensureSession();
+          await setDefaultModel(client, id, provider, model);
+          OUT(`  ${green("✓")} 默认模型 → ${blue(provider + "/" + model)}\n`);
+          return;
+        }
+        if (sub === "open") {
+          await client.call("settings/openSettingsDocument", {});
+          OUT(`  ${green("✓")} 已在服务端打开设置文档（网页端可见）\n`);
+          return;
+        }
+        OUT(`  ${red("×")} 用法：/settings [providers|key|add|model|open]\n`);
+      } catch (error) {
+        OUT(`  ${red("×")} ${red(error.message)}\n`);
+      }
+      return;
+    }
+    if (line === "/memory" || line.startsWith("/memory ")) {
+      const sub = line.slice(8).trim();
+      const parts = sub.split(/\s+/).filter(Boolean);
+      const { sessions } = listSessions(HOME, process.cwd());
+      if (parts.length === 0 || parts[0] === "list") {
+        OUT("\n");
+        OUT(`  ${bold("本目录记忆")} ${dim(process.cwd())}\n`);
+        OUT(`  ${dim("会话")} ${sessions.length} 个${sessions.length ? dim(" · 最近的：") + dim(sessions[0].short.slice(0, 16)) : ""}\n`);
+        for (const item of sessions.slice(0, 8)) {
+          const mark = item.id === sessionId ? blue("●") : dim("○");
+          OUT(`    ${mark} ${dim(item.short.slice(0, 16))}  ${dim(formatAge(item.mtime))}  ${dim(formatBytes(item.size))}\n`);
+        }
+        if (sessions.length > 8) OUT(dim(`    … 还有 ${sessions.length - 8} 个（/memory list 全部）\n`));
+        OUT("\n");
+        const inv = inventory(HOME);
+        OUT(`  ${bold("共享记忆")} ${dim("(与网页端同一份，服务端加载)")}\n`);
+        OUT(`  ${dim("继承方式是只读的：不改动破甲数据、不改动任何会话文件")}\n`);
+        for (const item of inv) {
+          if (!item.exists) continue;
+          let extra = "";
+          if (item.dir && item.key.startsWith("dsh-purge")) {
+            const ro = readOnlySize(item.path);
+            extra = ` / ${ro.files} 文件`;
+          } else if (item.dir) {
+            extra = ` / ${item.count} 项`;
+          }
+          OUT(`    ${green("✓")} ${item.label} ${dim(formatBytes(item.size) + extra)}\n`);
+        }
+        OUT("\n");
+        return;
+      }
+      if (parts[0] === "stats") {
+        const all = allSessions(HOME);
+        OUT("\n");
+        OUT(`  ${bold("全机会话")} ${dim(all.length + " 个目录")}\n`);
+        for (const a of all.slice(0, 6)) {
+          OUT(`    ${dim(String(a.count).padStart(3))} 个  ${dim(formatAge(a.newest))}  ${dim(a.slug.slice(-28))}\n`);
+        }
+        OUT("\n");
+        return;
+      }
+      if (parts[0] === "show") {
+        const target = path.join(HOME, "prompt-inject.md");
+        const content = peek(target, 24);
+        if (!content) { OUT(`  ${red("×")} 没有 prompt-inject.md\n`); return; }
+        OUT("\n");
+        for (const l of content.lines) OUT(`  ${dim(clipTo(l, (process.stdout.columns || 80) - 4))}\n`);
+        OUT(dim(`  … 共 ${content.total} 行，完整文件：${target}\n\n`));
+        return;
+      }
+      if (parts[0] === "resume") {
+        const index = Number(parts[1] || 1) - 1;
+        const target = sessions[index];
+        if (!target) { OUT(`  ${red("×")} 没有第 ${parts[1] || 1} 个会话\n`); return; }
+        observer?.close();
+        observer = null;
+        sessionId = target.id;
+        try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, target.id); } catch { /* 忽略 */ }
+        OUT(`  ${green("✓")} 已切到 ${dim(target.short.slice(0, 16))}（${formatAge(target.mtime)}）\n`);
+        try { subscribe(sessionId); } catch { /* 下一轮会重连 */ }
+        return;
+      }
+      OUT(`  ${red("×")} 用法：/memory [list|show|stats|resume <n>]\n`);
       return;
     }
     if (line === "/purge" || line.startsWith("/purge ")) {

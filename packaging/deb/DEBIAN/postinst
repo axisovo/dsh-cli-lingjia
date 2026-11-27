@@ -1,29 +1,43 @@
 #!/bin/sh
 set -e
 
-SHARE=/var/jb/usr/share/dsh-ios-roothide
-CONF=/var/jb/etc/dsh-ios-roothide.conf
-PLIST=/var/jb/Library/LaunchDaemons/com.axisovo.dsh-web.plist
+SHARE=/var/jb/usr/share/dsh-cli-lingjia
+CONF=/var/jb/etc/dsh-cli-lingjia.conf
+PLIST=/var/jb/Library/LaunchDaemons/com.axisovo.dsh-cli-lingjia-web.plist
 
 # 首次安装时生成默认配置（升级不覆盖用户改动）
-if [ ! -f "$CONF" ]; then
-  cp "$SHARE/packaging/dsh-ios-roothide.conf" "$CONF" 2>/dev/null || true
+if [ ! -f "$CONF" ] && [ -f "$SHARE/packaging/host.conf" ]; then
+  cp "$SHARE/packaging/host.conf" "$CONF" 2>/dev/null || true
 fi
 
-chmod 755 /var/jb/usr/bin/ds /var/jb/usr/bin/dsh-ui \
-          /var/jb/usr/libexec/dsh-ios-roothide/web.sh 2>/dev/null || true
+# 旧版把 ds 装进了 /var/jb/usr/bin，会盖掉双端包的入口；只清理我们自己的那个
+if [ -f /var/jb/usr/bin/ds ] && grep -q "dsh-cli-lingjia" /var/jb/usr/bin/ds 2>/dev/null; then
+  rm -f /var/jb/usr/bin/ds
+  echo "  已清理旧版入口 /var/jb/usr/bin/ds（改用 dsh / dsl）"
+fi
+
+# 留一份干净快照：安全模式靠它恢复被改坏的文件
+if [ -d "$SHARE/src" ]; then
+  rm -rf "$SHARE/.pristine"
+  mkdir -p "$SHARE/.pristine"
+  cp -a "$SHARE/src" "$SHARE/.pristine/src" 2>/dev/null || true
+  cp -a "$SHARE/bin" "$SHARE/.pristine/bin" 2>/dev/null || true
+  echo "  已建立源码快照 $SHARE/.pristine"
+fi
+
+chmod 755 /var/jb/usr/bin/dsh 2>/dev/null || true
+chmod 755 /var/jb/usr/libexec/dsh-cli-lingjia/web.sh 2>/dev/null || true
 chmod 644 "$PLIST" 2>/dev/null || true
 
-# 尝试注册并启用守护进程（不同越狱的 launchctl 语义不一致，失败不影响安装）
+# 注册守护进程（不同越狱的 launchctl 语义不一致，失败不影响安装）
 launchctl unload "$PLIST" >/dev/null 2>&1 || true
 launchctl load -w "$PLIST" >/dev/null 2>&1 || true
 
 echo ""
-echo "dsh-ios-roothide 已安装"
-echo "  cli : ds              （需要在 newteam 中唤起）"
-echo "  ui  : dsh-ui          （用浏览器打开本地界面）"
-echo "  配置: $CONF"
-echo "  日志: /var/mobile/dsh/dsh-ios/logs/dsh-web.log"
-echo "  改完配置后："
-echo "    launchctl unload $PLIST && launchctl load -w $PLIST"
+echo "dsh-cli-lingjia 已安装"
+echo "  cli    : dsh            （需要在 newteam 中唤起；dsl 为兼容软链）"
+echo "  诊断   : dsh --doctor"
+echo "  安全模式: dsh --safe  |  dsh --repair  |  dsh --reset"
+echo "  配置   : $CONF"
+echo "  日志   : /var/mobile/dsh/dsh-ios/dsh-home/logs/ds-stderr.log"
 echo ""
