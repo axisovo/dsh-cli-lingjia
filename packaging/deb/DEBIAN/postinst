@@ -10,11 +10,13 @@ if [ ! -f "$CONF" ] && [ -f "$SHARE/packaging/host.conf" ]; then
   cp "$SHARE/packaging/host.conf" "$CONF" 2>/dev/null || true
 fi
 
-# 旧版把 ds 装进了 /var/jb/usr/bin，会盖掉双端包的入口；只清理我们自己的那个
-if [ -f /var/jb/usr/bin/ds ] && grep -q "dsh-cli-lingjia" /var/jb/usr/bin/ds 2>/dev/null; then
-  rm -f /var/jb/usr/bin/ds
-  echo "  已清理旧版入口 /var/jb/usr/bin/ds（改用 dsh / dsl）"
-fi
+# 只保留 dsh 一个入口：清掉历史遗留的 ds / dsl（含双端包留下的）
+for stale in /var/jb/usr/bin/ds /var/jb/usr/bin/dsl; do
+  if [ -e "$stale" ] || [ -L "$stale" ]; then
+    rm -f "$stale"
+    echo "  已移除旧入口 $stale（统一用 dsh）"
+  fi
+done
 
 # 留一份干净快照：安全模式靠它恢复被改坏的文件
 if [ -d "$SHARE/src" ]; then
@@ -35,7 +37,7 @@ launchctl load -w "$PLIST" >/dev/null 2>&1 || true
 
 echo ""
 echo "dsh-cli-lingjia 已安装"
-echo "  cli    : dsh            （需要在 newteam 中唤起；dsl 为兼容软链）"
+echo "  cli    : dsh            （唯一入口，需要在 newteam 中唤起）"
 echo "  诊断   : dsh --doctor"
 echo "  安全模式: dsh --safe  |  dsh --repair  |  dsh --reset"
 echo "  配置   : $CONF"

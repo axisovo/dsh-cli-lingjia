@@ -28,10 +28,10 @@ if (args.has("--help") || args.has("-h")) {
 ${pkg.name || "dsh-cli"} ${pkg.version || ""} — DeepSeek Harness 终端客户端
 
 用法
-  ds                  进入交互界面（连接本机 dsh web）
-  ds --lean           轻量模式：不画启动横幅、降低重绘频率、少打装饰
-  ds -p "任务"         一次性执行，只打印最终回答（--json / --continue）
-  ds --help           显示本帮助
+  dsh                 进入交互界面（连接本机 dsh web）
+  dsh --lean          轻量模式：不画启动横幅、降低重绘频率、少打装饰
+  dsh -p "任务"        一次性执行，只打印最终回答（--json / --continue）
+  dsh --help          显示本帮助
   ds --version        显示版本
 
 环境变量

@@ -462,6 +462,7 @@ const COMMANDS = [
   ["/purge [子命令]", "破甲：status|apply|revert|selfcheck|restart|rules|audit"],
   ["/memory [子命令]", "记忆：list|show|resume <n>|stats"],
   ["/settings [子命令]", "模型：providers|key <厂家> <KEY>|add|model|open"],
+  ["/compact [侧重]", "压缩上下文：把较早的历史折叠成摘要"],
   ["/stop", "中断当前回合"],
   ["/clear", "清屏"],
   ["/exit", "退出"],
@@ -789,6 +790,58 @@ async function main() {
           teamEnabled = event.data.enabled;
           syncStatus();
         }
+        break;
+      }
+      case "compaction/start": {
+        enqueueJob(async () => {
+          if (needsBlank) { OUT("\n"); }
+          OUT(`  ${dim("◇")} ${dim("正在压缩较早的上下文…")}\n`);
+          needsBlank = true;
+        });
+        break;
+      }
+      case "compaction/summary": {
+        const data = event.data || {};
+        const summary = contentText(data.summary?.content || data.summary).text
+          || contentText(data.summary).text
+          || "";
+        const shadowed = data.shadowedTokenCount || 0;
+        const firstLine = summary.split("\n").map((l) => l.trim()).filter(Boolean)[0] || "";
+        enqueueJob(async () => {
+          OUT(`  ${green("✓")} ${dim(`已压缩 ${fmtCount(shadowed)} token`)}\n`);
+          if (firstLine) OUT(`    ${dim(clipTo(firstLine, (process.stdout.columns || 80) - 6))}\n`);
+          if (summary.split("\n").length > 1) OUT(`    ${dim(`… 摘要 ${summary.split("\n").length} 行（完整内容已在会话里）`)}\n`);
+          needsBlank = true;
+        });
+        break;
+      }
+      case "compaction/end": {
+        const err = event.data?.error;
+        enqueueJob(async () => {
+          if (err) OUT(`  ${red("×")} ${red(String(err))}\n`);
+          else OUT(`  ${dim("压缩结束")}\n`);
+          needsBlank = true;
+        });
+        break;
+      }
+      case "command/run": {
+        const name = event.data?.name || "";
+        if (!/^compact/.test(name)) break;
+        enqueueJob(async () => {
+          OUT(`  ${dim("▸")} ${dim(`执行 /${name}`)}\n`);
+        });
+        break;
+      }
+      case "command/done": {
+        const kind = event.data?.kind;
+        const text = event.data?.text || "";
+        if (!text) break;
+        enqueueJob(async () => {
+          const head = String(text).split("\n").filter(Boolean)[0] || "";
+          if (kind === "error") OUT(`  ${red("×")} ${red(clipTo(head, 70))}\n`);
+          else OUT(`  ${green("✓")} ${dim(clipTo(head, 70))}\n`);
+          needsBlank = true;
+        });
         break;
       }
       case "todo/write": {
@@ -1404,6 +1457,19 @@ async function main() {
       try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(SESSION_FILE, sessionId); } catch {}
       const title = chosen.projections?.values?.title || sessionId;
       OUT(dim(`  已载入：${String(title).slice(0, 40)}\n`));
+      return;
+    }
+    if (line === "/compact" || line.startsWith("/compact ")) {
+      // 压缩是服务端命令（dsh-command-compact），客户端发一条 "/compact" 即可，
+      // 真正的裁剪与摘要由服务端完成；这里只负责渲染进度与结果。
+      try {
+        const id = await ensureSession();
+        OUT("\n");
+        OUT(`  ${dim("◇")} ${dim("请求压缩上下文…")}\n`);
+        await client.prompt(id, line.trim(), "queue");
+      } catch (error) {
+        OUT(`  ${red("×")} ${red(error.message)}\n`);
+      }
       return;
     }
     if (line === "/settings" || line === "/setting" || line.startsWith("/settings ") || line.startsWith("/setting ")) {
