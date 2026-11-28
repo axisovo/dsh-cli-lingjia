@@ -470,6 +470,7 @@ const COMMANDS = [
   ["/diff", "显示本轮改动的文件"],
   ["/clear", "清屏（不动会话）"],
   ["/commands", "列出服务端可用命令（plan/permission/skills…）"],
+  ["/approvals", "查看待审批的请求"],
   ["/stop", "中断当前回合"],
   ["/clear", "清屏"],
   ["/exit", "退出"],
@@ -868,6 +869,34 @@ async function main() {
         });
         break;
       }
+      case "approval/asked": {
+        const d = event.data || {};
+        const id = String(d.id || "");
+        const tool = d.toolName || "工具";
+        const reason = d.reason || "";
+        if (id) pendingApprovals.set(id, { tool, reason, at: Date.now() });
+        enqueueJob(async () => {
+          if (needsBlank) { OUT("\n"); }
+          OUT(`  ${yellow("⚠")} ${bold(`需要审批：${tool}`)}\n`);
+          if (reason) OUT(`    ${dim(clipTo(String(reason), (process.stdout.columns || 80) - 6))}\n`);
+          OUT(dim(`    在网页端点批准，或用 /permission 切到 danger-full-access 免审批\n`));
+          OUT(dim(`    待审批列表：/approvals\n`));
+          needsBlank = true;
+        });
+        break;
+      }
+      case "approval/decided": {
+        const d = event.data || {};
+        const id = String(d.id || "");
+        const outcome = d.outcome?.kind || d.outcome?.type || d.outcome || "";
+        if (id) pendingApprovals.delete(id);
+        enqueueJob(async () => {
+          const ok = String(outcome).includes("allow") || String(outcome).includes("approve");
+          OUT(`  ${ok ? green("✓") : red("×")} ${dim(`审批${ok ? "通过" : "拒绝"} ${outcome || ""}`)}\n`);
+          needsBlank = true;
+        });
+        break;
+      }
       case "job/registered": {
         const d = event.data || {};
         const jid = d.jobId || d.id || "job";
@@ -1178,6 +1207,7 @@ async function main() {
     const parts = [];
     if (teamEnabled) parts.push(magenta("◈ team"));
     if (busy && queued > 0) parts.push(blue(`队列 ${queued}`));
+    if (pendingApprovals.size > 0) parts.push(yellow(`待审批 ${pendingApprovals.size}`));
     if (pasteHint) parts.push(dim(pasteHint));
     if (busy) {
       parts.push(dim("Alt+Enter 插入"));
@@ -1233,6 +1263,9 @@ async function main() {
       OUT(`  ${red("×")} ${red(error.message)}\n`);
     }
   }
+
+  // 待审批请求（approval/asked → approval/decided）
+  const pendingApprovals = new Map();
 
   // 后台任务登记表（/jobs）与本轮改动文件（/diff）
   const jobRegistry = new Map();
@@ -1560,6 +1593,20 @@ async function main() {
           return;
         }
       }
+    }
+    if (line === "/approvals") {
+      OUT("\n");
+      if (pendingApprovals.size === 0) OUT(dim("  没有待审批的请求\n"));
+      for (const [id, info] of pendingApprovals) {
+        OUT(`  ${yellow("⚠")} ${dim(id)} ${info.tool}\n`);
+        if (info.reason) OUT(`    ${dim(clipTo(String(info.reason), (process.stdout.columns || 80) - 8))}\n`);
+      }
+      if (pendingApprovals.size > 0) {
+        OUT("\n");
+        OUT(dim("  在网页端批准；或 /permission danger-full-access 关闭审批\n"));
+      }
+      OUT("\n");
+      return;
     }
     if (line === "/commands") {
       await loadRemoteCommands(true);
