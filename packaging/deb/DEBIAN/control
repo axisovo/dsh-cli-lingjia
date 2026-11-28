@@ -1,5 +1,5 @@
-Package: com.axisovo.dsh-cli-lingjia
-Name: DSH CLI (lingjia)
+Package: com.axisovo.dsh-cli
+Name: DSH CLI
 Version: __VERSION__
 Architecture: all
 Description: DeepSeek Harness 纯 CLI 客户端，集成破甲（dsh-purge-lingjia）。

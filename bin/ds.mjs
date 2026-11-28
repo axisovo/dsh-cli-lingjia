@@ -2,8 +2,8 @@
 // ds — DeepSeek Harness 的终端客户端入口
 //
 // 不带参数直接进交互界面。参数只做两件轻量的事，不启动 TUI：
-//   ds --help     打印用法
-//   ds --version  打印版本
+//   dsh-cli --help     打印用法
+//   dsh-cli --version  打印版本
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,11 +28,11 @@ if (args.has("--help") || args.has("-h")) {
 ${pkg.name || "dsh-cli"} ${pkg.version || ""} — DeepSeek Harness 终端客户端
 
 用法
-  dsh                 进入交互界面（连接本机 dsh web）
-  dsh --lean          轻量模式：不画启动横幅、降低重绘频率、少打装饰
-  dsh -p "任务"        一次性执行，只打印最终回答（--json / --continue）
-  dsh --help          显示本帮助
-  ds --version        显示版本
+  dsh-cli             进入交互界面（连接本机 dsh web）
+  dsh-cli --lean          轻量模式：不画启动横幅、降低重绘频率、少打装饰
+  dsh-cli -p "任务"        一次性执行，只打印最终回答（--json / --continue）
+  dsh-cli --help          显示本帮助
+  dsh-cli --version        显示版本
 
 环境变量
   DSH_HOME            dsh 数据目录，需含 .launch-token（默认 ~/.dsh）
@@ -54,7 +54,7 @@ if (printIndex >= 0) {
   const resume = rest.includes("--continue") || rest.includes("-c");
   const prompt = rest.filter((a) => !a.startsWith("-")).join(" ").trim();
   if (!prompt) {
-    process.stderr.write('用法：dsh -p "任务描述" [--json] [--continue]\n');
+    process.stderr.write('用法：dsh-cli -p "任务描述" [--json] [--continue]\n');
     process.exit(2);
   }
   const { runPrint } = await import(path.join(ROOT, "src", "dsh-print.mjs"));

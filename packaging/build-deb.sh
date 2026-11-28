@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PKG="$(basename "$ROOT")"
+PKG="dsh-cli"   # 包名固定，不跟目录名走（目录名带着旧项目名）
 
 # 档位：
 #   slim（默认）— 只装适配层与启动器，依赖设备上已有的 dsh
@@ -24,7 +24,14 @@ done
 case "$TIER" in slim|cli|full) ;; *) echo "未知档位：$TIER（可选 slim / cli / full）" >&2; exit 1 ;; esac
 
 # 设备上直接跑不起来的包：WASM 在 jitless 下不可用，实验特性不用
-PRUNE_PKGS="libreoffice-kit-wasm dsh-client-ui-sidebar-documentpreview dsh-experimental-inspector dsh-experimental-client-ui-forge dsh-experimental-liveshare"
+# CLI 只请求模型 + 跑破甲，不需要任何网页/IDE 类包
+PRUNE_PKGS="libreoffice-kit-wasm dsh-client-ui-sidebar-documentpreview dsh-experimental-inspector
+dsh-experimental-client-ui-forge dsh-experimental-liveshare
+dsh-web-frontend dsh-cua
+dsh-client-ui-trajectory dsh-client-ui-plugin-manager dsh-client-ui-deliverables
+dsh-client-ui-settings dsh-client-ui-settings-account dsh-client-ui-settings-agent-loop
+dsh-client-ui-settings-general dsh-client-ui-settings-models dsh-client-ui-settings-plugin-inventory
+dsh-client-ui-settings-plugins dsh-client-ui-settings-session-log dsh-client-ui-settings-shell"
 DSH_RUNTIME="${DSH_RUNTIME:-/var/mobile/dsh/dsh-ios}"
 # 用 grep/sed 取版本，不依赖 node —— iOS 上 node 与 shell 的路径命名空间不一致
 PKG_VERSION="$(grep -m1 '"version"' "$ROOT/package.json" | sed -e 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
@@ -98,10 +105,11 @@ if [ "$TIER" != "slim" ]; then
   HOME_SRC="${DSH_HOME_SRC:-$DSH_RUNTIME/dsh-home}"
   if [ -d "$HOME_SRC" ]; then
     mkdir -p "$RT/dsh-home"
-    for item in profiles storages redteam; do
+    for item in profiles redteam; do
       [ -d "$HOME_SRC/$item" ] && cp -a "$HOME_SRC/$item" "$RT/dsh-home/" 2>/dev/null || true
     done
-    rm -rf "$RT/dsh-home/profiles/dsh-tui" 2>/dev/null || true
+    # 只留 cli profile（含 dsh-purge-community 破甲插件），tui/web/headless 都不要
+    rm -rf "$RT/dsh-home/profiles/dsh-tui" "$RT/dsh-home/profiles/web" "$RT/dsh-home/profiles/headless" 2>/dev/null || true
     chmod -R u+rwX "$RT/dsh-home" 2>/dev/null || true
   fi
 

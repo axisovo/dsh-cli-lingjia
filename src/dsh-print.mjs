@@ -14,7 +14,7 @@ const HOME = process.env.DSH_HOME
   || process.env.DSH_DIR
   || path.join(process.env.HOME || process.cwd(), ".dsh");
 const PORT = Number(process.env.DSH_PORT || 3081);
-const STATE_DIR = path.join(HOME, "dsh-cli-lingjia");
+const STATE_DIR = process.env.DSH_CLI_HOME || path.join(HOME, "dsh-cli");
 
 function contentText(content) {
   if (!Array.isArray(content)) return "";

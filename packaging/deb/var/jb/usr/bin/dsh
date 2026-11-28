@@ -1,5 +1,5 @@
 #!/bin/sh
-# dsh — dsh-cli-lingjia 的 CLI 启动器
+# dsh — DSH 的 CLI 客户端（自带运行时与破甲，与 web 端目录隔离）
 #
 #   dsh              正常进入界面
 #   dsh --doctor     深度诊断：模块 / 环境 / 端口，逐项给出结论
@@ -12,7 +12,7 @@
 # 然后回到正常模式继续跑。
 set -eu
 
-PKG=dsh-cli-lingjia
+PKG=dsh-cli
 CONF="/var/jb/etc/${PKG}.conf"
 SHARE="/var/jb/usr/share/${PKG}"
 
@@ -28,10 +28,12 @@ fi
 
 DSH_ROOT="${DSH_ROOT:-/var/mobile/dsh/dsh-ios}"
 DSH_HOME="${DSH_HOME:-$DSH_ROOT/dsh-home}"
+# CLI 自己的状态目录：会话指针/游标/安全模式计数/日志都在这里，不碰 web 端
+DSH_CLI_HOME="${DSH_CLI_HOME:-$DSH_ROOT/cli-home}"
 DSH_PORT="${DSH_PORT:-3081}"
 DSH_NODE_ARGS="${DSH_NODE_ARGS:---jitless}"
 
-STATE_DIR="$DSH_HOME/${PKG}"
+STATE_DIR="$DSH_CLI_HOME"
 STATE="$STATE_DIR/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || STATE_DIR="${TMPDIR:-/tmp}/${PKG}"
 STATE="$STATE_DIR/state"
@@ -208,7 +210,7 @@ repair() {
           ok "恢复损坏文件 $name（旧文件：$name.broken.$ts）"
           fixed=$((fixed+1))
         else
-          bad "$name 语法错误且没有快照，建议重装：dpkg -i dsh-cli-lingjia_*_all.deb"
+          bad "$name 语法错误且没有快照，建议重装：dpkg -i dsh-cli_*_all.deb"
         fi
       fi
     done
@@ -277,7 +279,42 @@ if [ ! -f "$SHARE_N/bin/ds.mjs" ]; then
   exit 1
 fi
 
-export DSH_HOME="$HOME_N" DSH_PORT
+# ── 自带 dp 服务：3081 没有服务时，用包内运行时在自己端口上起一个 ──
+CLI_PORT="${DSH_CLI_PORT:-3082}"
+ensure_service() {
+  [ "${BUNDLED:-0}" = "1" ] || return 0
+  node_port() {
+    "$NODE" -e 'const n=require("node:net");const s=n.connect(Number(process.argv[1]),"127.0.0.1");s.on("connect",()=>{s.destroy();process.exit(0)});s.on("error",()=>process.exit(1));setTimeout(()=>process.exit(1),700);' "$1" 2>/dev/null
+  }
+  node_port "$DSH_PORT" && return 0          # 设备上已有 web 服务，直接用它
+  node_port "$CLI_PORT" && { DSH_PORT="$CLI_PORT"; return 0; }
+
+  # 自带 home 骨架：第一次运行从包里复制
+  CLI_HOME_SHELL="$DSH_CLI_HOME"
+  if [ ! -f "$CLI_HOME_SHELL/dsh-home/.launch-token" ]; then
+    mkdir -p "$CLI_HOME_SHELL"
+    cp -a "$SHARE/runtime/dsh-home" "$CLI_HOME_SHELL/" 2>/dev/null || true
+  fi
+  echo "启动自带服务（端口 $CLI_PORT，home $CLI_HOME_SHELL/dsh-home）…" >&2
+  CLI_HOME_NODE="$(as_node "$CLI_HOME_SHELL/dsh-home")"
+  BIN_NODE="$(as_node "$SHARE/runtime/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js")"
+  DSH_HOME="$CLI_HOME_NODE" nohup "$NODE" $DSH_NODE_ARGS "$BIN_NODE" web --port "$CLI_PORT" --no-open \
+    >"$CLI_HOME_SHELL/logs-service.log" 2>&1 &
+  i=0
+  while [ $i -lt 90 ]; do
+    node_port "$CLI_PORT" && break
+    sleep 1; i=$((i+1))
+  done
+  node_port "$CLI_PORT" || { echo "自带服务启动失败，看 $CLI_HOME_SHELL/logs-service.log" >&2; exit 1; }
+  DSH_PORT="$CLI_PORT"
+}
+
+mkdir -p "$DSH_CLI_HOME" 2>/dev/null || true
+ensure_service
+if [ "${DSH_PORT}" = "${DSH_CLI_PORT:-3082}" ]; then
+  HOME_N="$(as_node "$DSH_CLI_HOME/dsh-home")"
+fi
+export DSH_HOME="$HOME_N" DSH_PORT DSH_CLI_HOME
 LOG_DIR="$HOME_N/logs"
 mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="${TMPDIR:-/tmp}"
 LOG="$LOG_DIR/ds-stderr.log"

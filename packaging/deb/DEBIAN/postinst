@@ -1,9 +1,8 @@
 #!/bin/sh
 set -e
 
-SHARE=/var/jb/usr/share/dsh-cli-lingjia
-CONF=/var/jb/etc/dsh-cli-lingjia.conf
-PLIST=/var/jb/Library/LaunchDaemons/com.axisovo.dsh-cli-lingjia-web.plist
+SHARE=/var/jb/usr/share/dsh-cli
+CONF=/var/jb/etc/dsh-cli.conf
 
 # 首次安装时生成默认配置（升级不覆盖用户改动）
 if [ ! -f "$CONF" ] && [ -f "$SHARE/packaging/host.conf" ]; then
@@ -28,12 +27,8 @@ if [ -d "$SHARE/src" ]; then
 fi
 
 chmod 755 /var/jb/usr/bin/dsh 2>/dev/null || true
-chmod 755 /var/jb/usr/libexec/dsh-cli-lingjia/web.sh 2>/dev/null || true
-chmod 644 "$PLIST" 2>/dev/null || true
 
-# 注册守护进程（不同越狱的 launchctl 语义不一致，失败不影响安装）
-launchctl unload "$PLIST" >/dev/null 2>&1 || true
-launchctl load -w "$PLIST" >/dev/null 2>&1 || true
+
 
 echo ""
 echo "dsh-cli-lingjia 已安装"

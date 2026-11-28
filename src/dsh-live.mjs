@@ -27,7 +27,9 @@ const HOME = process.env.DSH_HOME
   || path.join(process.env.HOME || process.cwd(), ".dsh");
 // 会话指针放在我们自己的目录里 —— **绝不往 dsh-purge-*/ 里写任何东西**，
 // 那里是破甲插件的数据（applied.json / backups / grants），继承记忆不能动它。
-const STATE_DIR = path.join(HOME, "dsh-cli-lingjia");
+// CLI 独立状态目录：会话指针 / 游标 / 安全模式计数都写这里，
+// 与 web 端的 dsh-home 完全分开，方便单独测试互不干扰。
+const STATE_DIR = process.env.DSH_CLI_HOME || path.join(HOME, "dsh-cli");
 const SESSION_FILE = path.join(STATE_DIR, "live-session");
 const LEGACY_SESSION_FILE = path.join(HOME, "dsh-purge", "live-session");
 const SERVER_PORT = Number(process.env.DSH_PORT || 3081);
@@ -463,6 +465,11 @@ const COMMANDS = [
   ["/memory [子命令]", "记忆：list|show|resume <n>|stats"],
   ["/settings [子命令]", "模型：providers|key <厂家> <KEY>|add|model|open"],
   ["/compact [侧重]", "压缩上下文：把较早的历史折叠成摘要"],
+  ["/export [文件名]", "导出当前会话为 Markdown"],
+  ["/jobs", "列出后台任务"],
+  ["/diff", "显示本轮改动的文件"],
+  ["/clear", "清屏（不动会话）"],
+  ["/commands", "列出服务端可用命令（plan/permission/skills…）"],
   ["/stop", "中断当前回合"],
   ["/clear", "清屏"],
   ["/exit", "退出"],
@@ -475,6 +482,15 @@ function showHelp() {
   for (const [name, desc] of COMMANDS) {
     OUT(`  ${blue(name.padEnd(16))}${dim(desc)}\n`);
   }
+  OUT("\n");
+  OUT(`  ${bold("输入")}\n`);
+  OUT(`  ${blue("!命令".padEnd(16))}${dim("本地执行，不经过模型（如 !ls -la）")}\n`);
+  OUT(`  ${blue("@文件".padEnd(16))}${dim("补全本地路径，↑↓ 选、Tab/Enter 落字")}\n`);
+  OUT(`  ${blue("Ctrl+J".padEnd(16))}${dim("换行（多行输入）")}\n`);
+  OUT(`  ${blue("Ctrl+R".padEnd(16))}${dim("搜索历史命令")}\n`);
+  OUT(`  ${blue("↑ / ↓".padEnd(16))}${dim("历史 / 菜单选择")}\n`);
+  OUT(`  ${blue("Alt+Enter".padEnd(16))}${dim("运行中插入一条消息（插队）")}\n`);
+  OUT(`  ${blue("Esc".padEnd(16))}${dim("中断当前回合")}\n`);
   OUT("\n");
 }
 
@@ -574,6 +590,14 @@ async function main() {
         }
         case "tool/call": {
           const name = event.data?.name || "tool";
+          // 记录被写入/编辑的文件，供 /diff 汇总
+          if (/write|edit|patch|mkdir/i.test(name)) {
+            try {
+              const args = JSON.parse(event.data?.arguments || "{}");
+              const target = args.path || args.file || args.filePath;
+              if (typeof target === "string" && target.length > 0) touchedFiles.add(target);
+            } catch { /* 参数不是 JSON 就跳过 */ }
+          }
           const title = toolTitle(name);
           const arg = clipTo(toolArgText(name, event.data?.arguments), Math.max(12, (process.stdout.columns || 80) - title.length - 8));
           OUT(`  ${dim("●")} ${classifyTool(name).color(title)}${dim("(")}${dim(arg)}${dim(")")}\n`);
@@ -844,6 +868,19 @@ async function main() {
         });
         break;
       }
+      case "job/registered": {
+        const d = event.data || {};
+        const jid = d.jobId || d.id || "job";
+        jobRegistry.set(String(jid), { label: d.label || d.command || d.name || "", done: false });
+        break;
+      }
+      case "job/settled": {
+        const d = event.data || {};
+        const jid = String(d.jobId || d.id || "job");
+        const prev = jobRegistry.get(jid) || { label: "" };
+        jobRegistry.set(jid, { ...prev, done: true });
+        break;
+      }
       case "todo/write": {
         // 对齐 Claude CLI 的待办清单：一行摘要 + 未完成项
         const todos = event.data?.todos || [];
@@ -1055,6 +1092,52 @@ async function main() {
 
   function syncMenu() {
     const line = editor.line || "";
+
+    // Ctrl+R：反向搜索历史
+    if (menuState.historyMode) {
+      const q = line.trim();
+      const items = (editor.history || [])
+        .filter((h) => h.trim().length > 0 && fuzzyScore(h, q) > 0)
+        .slice(0, 8)
+        .map((h) => [h, ""]);
+      menuState.items = items;
+      menuState.index = 0;
+      editor.setMenu(menuRows());
+      return;
+    }
+
+    // @file：光标前最后一个 @ 之后当作查询，直接列本地文件
+    const at = line.lastIndexOf("@");
+    if (at >= 0 && !line.slice(at).includes(" ")) {
+      const query = line.slice(at + 1);
+      menuState.items = listFiles(process.cwd(), 500)
+        .map((f) => ({ f, score: fuzzyScore(f, query) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8)
+        .map((x) => [x.f, ""]);
+      menuState.index = 0;
+      menuState.fileMode = true;
+      editor.setMenu(menuRows());
+      return;
+    }
+    menuState.fileMode = false;
+    // 菜单里同时显示本地命令与服务端命令（服务端带 ⌁ 标记）
+    if (line.startsWith("/") && !line.includes(" ")) {
+      const localNames = new Set(COMMANDS.map(([n]) => n.split(" ")[0]));
+      const remoteEntries = remoteCommands
+        .filter((d) => !localNames.has(`/${d.name}`))
+        .map((d) => [`/${d.name}${d.input?.hint ? " " + d.input.hint : ""}`, d.description || ""]);
+      const all = [...COMMANDS, ...remoteEntries];
+      menuState.items = all
+        .map((entry) => ({ entry, score: matchScore(entry[0], line) }))
+        .filter((x) => x.score >= 0)
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.entry);
+      if (menuState.index >= menuState.items.length) menuState.index = 0;
+      editor.setMenu(menuRows());
+      return;
+    }
     const open = line.startsWith("/") && !line.includes(" ");
     if (!open) { menuState.items = []; editor.setMenu([]); return; }
     menuState.items = COMMANDS
@@ -1069,6 +1152,8 @@ async function main() {
   function clearMenu() {
     menuState.items = [];
     menuState.index = 0;
+    menuState.fileMode = false;
+    menuState.historyMode = false;
     editor.setMenu([]);
   }
 
@@ -1077,7 +1162,13 @@ async function main() {
     if (items.length === 0) return false;
     menuState.index = (menuState.index + step + items.length) % items.length;
     const picked = items[menuState.index][0];
-    editor.setLine(/\[/.test(picked) ? picked.replace(/\s*\[.*\]$/, "") + " " : picked);
+    if (menuState.fileMode) {
+      const line = editor.line || "";
+      const at = line.lastIndexOf("@");
+      editor.setLine(`${line.slice(0, at + 1)}${picked} `);
+    } else {
+      editor.setLine(/\[/.test(picked) ? picked.replace(/\s*\[.*\]$/, "") + " " : picked);
+    }
     editor.setMenu(menuRows());
     return true;
   }
@@ -1095,24 +1186,238 @@ async function main() {
     editor.setStatus(parts.length > 0 ? "  " + parts.join(dim(" · ")) : "");
   }
 
+  // ── 服务端命令（commands/list + commands/execute） ─────────────
+  // 服务端有 10 个命令：compact / export / feedback / goal / permission /
+  // plan / purge / rewind / rules / skills。本地有同名实现的优先用本地（渲染更好），
+  // 其余全部原样接到服务端，保证「不漏功能」。
+  let remoteCommands = [];
+  let remoteFetchedAt = 0;
+
+  async function loadRemoteCommands(force = false) {
+    if (!force && Date.now() - remoteFetchedAt < 30000) return remoteCommands;
+    try {
+      const id = await ensureSession();
+      const list = await client.call("commands/list", { agentId: id });
+      remoteCommands = Array.isArray(list) ? list.filter((d) => d && d.name) : [];
+      remoteFetchedAt = Date.now();
+    } catch { /* 拿不到就保持空 */ }
+    return remoteCommands;
+  }
+
+  function remoteCommand(name) {
+    return remoteCommands.find((d) => d.name === name);
+  }
+
+  /** 执行服务端命令并把结果打出来。 */
+  async function executeRemoteCommand(line, descriptor) {
+    const id = await ensureSession();
+    try {
+      const result = await client.call("commands/execute", {
+        agentId: id,
+        line,
+        submittedAttachments: [],
+      });
+      const outcome = result?.result;
+      if (!outcome) { OUT(dim("  （无返回）\n")); return; }
+      if (outcome.kind === "error") {
+        OUT(`  ${red("×")} ${red(outcome.text || "执行失败")}\n`);
+        return;
+      }
+      const text = outcome.text || "";
+      if (text.trim()) {
+        for (const l of text.trim().split("\n").slice(0, 60)) OUT(`  ${l}\n`);
+      } else {
+        OUT(`  ${green("✓")} ${dim(`/${descriptor?.name || "command"} 完成`)}\n`);
+      }
+    } catch (error) {
+      OUT(`  ${red("×")} ${red(error.message)}\n`);
+    }
+  }
+
+  // 后台任务登记表（/jobs）与本轮改动文件（/diff）
+  const jobRegistry = new Map();
+  const touchedFiles = new Set();
+
+  /** 把会话事件渲染成 Markdown（/export）。 */
+  function renderSessionMarkdown(events, id) {
+    const lines = [`# DSH 会话导出`, "", `- session: \`${id}\``, `- 导出时间: ${new Date().toISOString()}`, ""];
+    for (const e of events) {
+      switch (e.type) {
+        case "user/message": {
+          const { text } = contentText(e.data?.message?.content);
+          if (text.trim()) lines.push("## 用户", "", text.trim(), "");
+          break;
+        }
+        case "assistant/message": {
+          const { text } = contentText(e.data?.message?.content);
+          if (text.trim()) lines.push("## 助手", "", text.trim(), "");
+          break;
+        }
+        case "tool/call": {
+          lines.push("```sh", `# ${e.data?.name || "tool"}`, String(e.data?.arguments || "").slice(0, 800), "```", "");
+          break;
+        }
+        case "tool/result": {
+          const out = toolResultText(e.data);
+          if (out.trim()) lines.push("```", out.split("\n").slice(0, 60).join("\n"), "```", "");
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    return lines.join("\n");
+  }
+
+  // ── @file：本地文件补全（CLI 跑在设备上，直接读文件系统） ──────────
+  function listFiles(root, limit = 400) {
+    const out = [];
+    const skip = new Set(["node_modules", ".git", ".build", "dist", "build", "Pods", ".next", "target"]);
+    const walk = (dir, depth) => {
+      if (out.length >= limit || depth > 3) return;
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of entries) {
+        if (out.length >= limit) break;
+        if (e.name.startsWith(".") && e.name !== ".env") continue;
+        if (e.isDirectory()) {
+          if (skip.has(e.name)) continue;
+          walk(path.join(dir, e.name), depth + 1);
+        } else {
+          out.push(path.relative(process.cwd(), path.join(dir, e.name)));
+        }
+      }
+    };
+    walk(root, 0);
+    return out;
+  }
+
+  function fuzzyScore(text, query) {
+    if (!query) return 1;
+    const t = text.toLowerCase(), q = query.toLowerCase();
+    if (t.startsWith(q)) return 100;
+    if (t.includes(q)) return 60;
+    let i = 0;
+    for (const ch of t) { if (ch === q[i]) i += 1; if (i === q.length) return 30; }
+    return -1;
+  }
+
+  // ── !cmd：本地执行（与桌面版一致，不经过模型） ────────────────────
+  /** 找不到 shell 时，用纯 JS 兜住最常用的几条命令。 */
+  function builtinShell(command) {
+    const [name, ...args] = command.trim().split(/\s+/);
+    const target = args[0] || ".";
+    try {
+      switch (name) {
+        case "pwd": return process.cwd();
+        case "echo": return args.join(" ");
+        case "ls": {
+          const list = fs.readdirSync(path.resolve(target), { withFileTypes: true })
+            .filter((e) => !e.name.startsWith("."))
+            .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+            .sort();
+          return list.join("\n");
+        }
+        case "cat": return fs.readFileSync(path.resolve(target), "utf8");
+        case "head": return fs.readFileSync(path.resolve(args[1] || target), "utf8").split("\n").slice(0, Number(args[0]) || 10).join("\n");
+        case "du": {
+          const dir = path.resolve(target);
+          const size = (p) => {
+            let total = 0;
+            let list = [];
+            try { list = fs.readdirSync(p, { withFileTypes: true }); } catch { return 0; }
+            for (const e of list) {
+              const full = path.join(p, e.name);
+              try { total += e.isDirectory() ? size(full) : fs.statSync(full).size; } catch { /* 忽略 */ }
+            }
+            return total;
+          };
+          return `${(size(dir) / 1024 / 1024).toFixed(1)} MB  ${dir}`;
+        }
+        default: return null;
+      }
+    } catch (error) {
+      return `错误：${error.message}`;
+    }
+  }
+
+  async function runLocalShell(command) {
+    OUT(dim(`  $ ${command}\n`));
+
+    // 这台设备上 node 看不到 /bin/sh（rootless 命名空间），先试内置实现
+    const builtin = builtinShell(command);
+    if (builtin !== null) {
+      for (const line of builtin.split("\n").slice(0, 80)) OUT(`  ${dim(line)}\n`);
+      OUT(dim("  （内置实现，未调用 shell）\n\n"));
+      return;
+    }
+
+    const { spawnSync } = await import("node:child_process");
+    const shells = ["/bin/sh", "/var/jb/bin/sh", "/usr/bin/dash", "/bin/bash"];
+    const shell = shells.find((candidate) => { try { return fs.existsSync(candidate); } catch { return false; } });
+    if (!shell) {
+      OUT(`  ${red("×")} 此设备的 node 看不到 /bin/sh，本地命令不可用\n`);
+      OUT(`  ${dim("可用内置：pwd / ls / cat / head / du；其余请直接让模型执行")}\n\n`);
+      return;
+    }
+    const started = Date.now();
+    const result = spawnSync(shell, ["-c", command], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      timeout: 120000,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, TERM: "dumb" },
+    });
+    const elapsed = ((Date.now() - started) / 1000).toFixed(1);
+    const out = (result.stdout || "").trimEnd();
+    const err = (result.stderr || "").trimEnd();
+    if (out) for (const line of out.split("\n").slice(0, 80)) OUT(`  ${dim(line)}\n`);
+    if (err) for (const line of err.split("\n").slice(0, 40)) OUT(`  ${red(line)}\n`);
+    if (!out && !err) OUT(dim("  （无输出）\n"));
+    OUT(dim(`  exit ${result.status ?? "?"} · ${elapsed}s\n\n`));
+  }
+
   const editor = new LineEditor({
     prompt: blue("❯ "),
     onSubmit: (raw) => { clearMenu(); handleSubmit(raw); },
     onKey: (ch, key) => {
       const name = key?.name;
+      if (key?.ctrl && name === "r") {
+        menuState.historyMode = !menuState.historyMode;
+        editor.setLine("");
+        syncMenu();
+        return true;
+      }
       if (menuState.items.length > 0) {
         if (name === "up") { pickMenuItem(-1); return true; }
         if (name === "down") { pickMenuItem(1); return true; }
-        if (name === "escape") { clearMenu(); return true; }
+        if (name === "escape") {
+          if (menuState.historyMode) { menuState.historyMode = false; editor.setLine(""); }
+          clearMenu();
+          return true;
+        }
         if (name === "tab") {
           const picked = (menuState.items[menuState.index] || menuState.items[0])[0];
           menuState.index = 0;
-          editor.setLine(picked + " ");
+          if (menuState.fileMode) {
+            const line = editor.line || "";
+            const at = line.lastIndexOf("@");
+            editor.setLine(`${line.slice(0, at + 1)}${picked} `);
+          } else {
+            editor.setLine(picked + " ");
+          }
           syncMenu();
           return true;
         }
         if (name === "return" || name === "enter") {
           const seq = key?.sequence || ch || "";
+          if (seq !== "\n" && menuState.historyMode) {
+            const picked = (menuState.items[menuState.index] || menuState.items[0])[0];
+            menuState.historyMode = false;
+            clearMenu();
+            editor.setLine(picked);
+            return true;
+          }
           if (seq !== "\n") {
             const picked = (menuState.items[menuState.index] || menuState.items[0])[0];
             // 带参数的命令补一个空格让用户继续写；不带参数的直接执行
@@ -1185,6 +1490,9 @@ async function main() {
     }
   }
 
+  // 预热服务端命令列表：进界面就能在 / 面板里看到 plan/permission/skills 等
+  void loadRemoteCommands(true);
+
   // 一进来就订阅：否则要等用户先发一条消息才会收到 snapshot，
   // 离开终端期间跑的任务进度与结果就永远补不回来。
   if (sessionId) {
@@ -1226,6 +1534,12 @@ async function main() {
   async function handleSubmit(raw) {
     const line = raw.trim();
     if (line.length === 0) { editor.refresh(); return; }
+    // !cmd：本地直接执行（桌面 CLI 的同一套习惯）
+    if (line.startsWith("!") && line.length > 1) {
+      await runLocalShell(line.slice(1).trim());
+      editor.refresh();
+      return;
+    }
     // busy 时：Enter 走排队，Alt+Enter 在 onKey 里走插入
     if (busy && !line.startsWith("/")) { await submitBusy(line, "queue"); return; }
     if (line === "/exit" || line === "/quit") return editor.onExit();
@@ -1234,12 +1548,84 @@ async function main() {
       banner(sessionId);
       return;
     }
+    // 服务端命令：本地没实现的全部转发（plan / permission / goal / skills / rules / rewind …）
+    if (line.startsWith("/")) {
+      const name = line.slice(1).split(/\s+/)[0];
+      const isLocal = COMMANDS.some(([n]) => n.split(" ")[0] === `/${name}`);
+      if (!isLocal) {
+        await loadRemoteCommands();
+        const descriptor = remoteCommand(name);
+        if (descriptor) {
+          await executeRemoteCommand(line, descriptor);
+          return;
+        }
+      }
+    }
+    if (line === "/commands") {
+      await loadRemoteCommands(true);
+      OUT("\n");
+      if (remoteCommands.length === 0) OUT(dim("  服务端没有返回命令列表\n"));
+      for (const d of remoteCommands) {
+        const hint = d.input?.hint ? ` ${d.input.hint}` : "";
+        OUT(`  ${blue(("/" + d.name + hint).padEnd(22))}${dim(String(d.description || "").slice(0, 46))}\n`);
+      }
+      OUT("\n");
+      return;
+    }
     if (line === "/help") {
       showHelp();
       return;
     }
     if (line === "/session") {
       OUT(dim(`  ${sessionId || "（未创建）"}\n`));
+      return;
+    }
+    if (line === "/export" || line.startsWith("/export ")) {
+      try {
+        const id = await ensureSession();
+        const events = [];
+        let before = null;
+        for (let page = 0; page < 40; page += 1) {
+          const value = await client.call("session/page", {
+            request: { address: { kind: "session", sessionId: id }, ...(before ? { before } : {}) },
+          });
+          const records = (value?.records || value?.items || []).map((r) => r?.event ?? r).filter(Boolean);
+          if (records.length === 0) break;
+          events.unshift(...records);
+          const first = records[0]?.seq;
+          if (typeof first !== "number") break;
+          before = first;
+          if (events.length > 4000) break;
+        }
+        if (events.length === 0) { OUT(dim("  没有可导出的内容\n")); return; }
+        const md = renderSessionMarkdown(events, id);
+        const dir = path.join(STATE_DIR, "exports");
+        fs.mkdirSync(dir, { recursive: true });
+        const name = (line.slice(7).trim() || `${id.slice(0, 18)}-${Date.now()}`).replace(/[^\w.\-]/g, "_");
+        const file = path.join(dir, name.endsWith(".md") ? name : `${name}.md`);
+        fs.writeFileSync(file, md);
+        OUT(`  ${green("✓")} 已导出 ${events.length} 条事件 → ${file}\n`);
+      } catch (error) {
+        OUT(`  ${red("×")} 导出失败：${red(error.message)}\n`);
+      }
+      return;
+    }
+    if (line === "/jobs") {
+      OUT("\n");
+      if (jobRegistry.size === 0) OUT(dim("  没有后台任务\n"));
+      for (const [jid, info] of jobRegistry) {
+        const mark = info.done ? green("✓") : yellow("…");
+        OUT(`  ${mark} ${dim(jid)} ${dim(clipTo(info.label || "", (process.stdout.columns || 80) - 30))}\n`);
+      }
+      OUT("\n");
+      return;
+    }
+    if (line === "/diff") {
+      const changed = [...touchedFiles].slice(-12);
+      OUT("\n");
+      if (changed.length === 0) OUT(dim("  本轮没有写文件\n"));
+      for (const f of changed) OUT(`  ${dim("±")} ${f}\n`);
+      OUT("\n");
       return;
     }
     if (line === "/new") {
@@ -1466,7 +1852,18 @@ async function main() {
         const id = await ensureSession();
         OUT("\n");
         OUT(`  ${dim("◇")} ${dim("请求压缩上下文…")}\n`);
-        await client.prompt(id, line.trim(), "queue");
+        // 命令走 commands/execute（服务端命令通道），不是普通 prompt
+        const result = await client.call("commands/execute", {
+          agentId: id,
+          line: line.trim(),
+          submittedAttachments: [],
+        });
+        const outcome = result?.result;
+        if (outcome?.kind === "error") {
+          OUT(`  ${red("×")} ${red(outcome.text || "压缩失败")}\n`);
+        } else if (outcome?.kind === "success") {
+          OUT(`  ${green("✓")} ${dim("压缩完成")}\n`);
+        }
       } catch (error) {
         OUT(`  ${red("×")} ${red(error.message)}\n`);
       }
